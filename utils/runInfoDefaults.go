@@ -3,6 +3,7 @@ package utils
 import (
 	"fmt"
 	"os"
+	"strconv"
 )
 
 // BitbucketPipelineSourceType is the run info source type used for a build or a
@@ -17,6 +18,13 @@ const BitbucketPipelineSourceType = "bitbucket-pipeline"
 // Yontrack for the gitlab-ci CI engine.
 const GitLabPipelineSourceType = "gitlab-pipeline"
 
+// GitHubWorkflowSourceType is the run info source type used for a build or a
+// validation run created from a GitHub Actions workflow. As for Bitbucket, the
+// exact string matters: it must match the RunInfoSourceTypeIcon registered in
+// Yontrack for GitHub, and it is also the type the GitHub ingestion records
+// (WorkflowRunInfo.TYPE), so that runs from both sources look the same.
+const GitHubWorkflowSourceType = "github-workflow"
+
 // RunInfoDefaults holds the run info fields which can be guessed from the
 // environment of the CI engine the CLI runs in. The run time is never guessed:
 // only the command itself knows how long the run took.
@@ -29,7 +37,7 @@ type RunInfoDefaults struct {
 
 // GetRunInfoDefaults returns the run info fields which can be defaulted from
 // the CI environment. All CI engine detections are gathered here so that new
-// engines (GitHub Actions, ...) can be added beside the existing ones. An empty
+// engines can be added beside the existing ones. An empty
 // RunInfoDefaults is returned when no known CI engine is detected.
 //
 // The engines are tried in a fixed order and the first one which recognises its
@@ -43,6 +51,9 @@ func GetRunInfoDefaults() RunInfoDefaults {
 		return defaults
 	}
 	if defaults, ok := gitLabCIRunInfoDefaults(); ok {
+		return defaults
+	}
+	if defaults, ok := gitHubActionsRunInfoDefaults(); ok {
 		return defaults
 	}
 	return RunInfoDefaults{}
@@ -94,4 +105,35 @@ func gitLabCIRunInfoDefaults() (RunInfoDefaults, bool) {
 		TriggerType: "commit",
 		TriggerData: os.Getenv("CI_COMMIT_SHA"),
 	}, true
+}
+
+// gitHubActionsRunInfoDefaults detects GitHub Actions and returns the run info
+// it can fill in. GITHUB_ACTIONS is the marker: GitHub sets it to "true" in
+// every step, and only there. GITHUB_SHA is the merge commit on pull_request
+// events, not the head of the pull request: it is kept anyway, since it is the
+// commit the workflow built, which is what the other engines record.
+func gitHubActionsRunInfoDefaults() (RunInfoDefaults, bool) {
+	if os.Getenv("GITHUB_ACTIONS") != "true" {
+		return RunInfoDefaults{}, false
+	}
+	defaults := RunInfoDefaults{
+		SourceType:  GitHubWorkflowSourceType,
+		TriggerType: "commit",
+		TriggerData: os.Getenv("GITHUB_SHA"),
+	}
+	// As for Bitbucket, no source URI is set rather than a broken link when any
+	// part of the run URL is missing.
+	serverURL := os.Getenv("GITHUB_SERVER_URL")
+	repository := os.Getenv("GITHUB_REPOSITORY")
+	runID := os.Getenv("GITHUB_RUN_ID")
+	if serverURL != "" && repository != "" && runID != "" {
+		defaults.SourceURI = fmt.Sprintf("%s/%s/actions/runs/%s", serverURL, repository, runID)
+		// A re-run keeps the run ID: only the attempt tells two runs apart. The
+		// first attempt keeps the plain run URL, which is also what GitHub
+		// links to; an attempt which cannot be read is treated as the first.
+		if attempt, err := strconv.Atoi(os.Getenv("GITHUB_RUN_ATTEMPT")); err == nil && attempt > 1 {
+			defaults.SourceURI = fmt.Sprintf("%s/attempts/%d", defaults.SourceURI, attempt)
+		}
+	}
+	return defaults, true
 }

@@ -118,6 +118,11 @@ func TestValidateFindingsInputFlagErrors(t *testing.T) {
 // The report reaches Yontrack as a JSON value inside the mutation input,
 // exactly as it is in the file.
 func TestValidateFindingsSendsReport(t *testing.T) {
+	// No run info is expected: the markers of the CI engines are cleared, since
+	// the test suite itself runs in GitHub Actions.
+	t.Setenv("BITBUCKET_BUILD_NUMBER", "")
+	t.Setenv("GITLAB_CI", "")
+	t.Setenv("GITHUB_ACTIONS", "")
 	request := fakeYontrack(t, `{"data": {"validateBuildWithFindings": {"errors": []}}}`)
 	report := writeReport(t, `{"scanner": "zap", "kind": "DAST", "findings": [{"externalId": "10038", "location": "", "severity": "MEDIUM", "title": "CSP"}]}`)
 	cmd := findingsCmdWithArgs(t,

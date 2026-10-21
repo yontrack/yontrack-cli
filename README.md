@@ -785,6 +785,23 @@ Detected using the `GITLAB_CI` environment variable, which GitLab sets to `true`
 
 > See [GitLab CI](#gitlab-ci) for the pipeline these defaults are meant for.
 
+#### GitHub Actions defaults
+
+Detected using the `GITHUB_ACTIONS` environment variable, which GitHub sets to `true` in every step.
+
+| Flag | Default |
+|---|---|
+| `--source-type` | `github-workflow` |
+| `--source-uri` | `$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID`, followed by `/attempts/$GITHUB_RUN_ATTEMPT` for a re-run |
+| `--trigger-type` | `commit` |
+| `--trigger-data` | `$GITHUB_SHA` |
+
+The `/attempts/` suffix is only added from the second attempt on: a re-run keeps the run ID, and the attempt is what tells
+apart the validations posted by two attempts of the same run. On a `pull_request` event, `$GITHUB_SHA` is the merge commit
+GitHub built, not the head of the pull request.
+
+> See [GitHub actions](#github-actions) for the actions built on top of the CLI.
+
 ## Evidence
 
 > This flag requires Yontrack 6.0, with the audit trail enabled and an evidence storage configured.
