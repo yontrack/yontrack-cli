@@ -22,6 +22,13 @@ var gitlabDefaults = utils.RunInfoDefaults{
 	TriggerData: "abcdef1234567890",
 }
 
+var githubDefaults = utils.RunInfoDefaults{
+	SourceType:  "github-workflow",
+	SourceURI:   "https://github.com/my-org/my-repository/actions/runs/1234567890",
+	TriggerType: "commit",
+	TriggerData: "abcdef1234567890",
+}
+
 // Inside a CI engine, with no flag given, every field is defaulted from the
 // environment.
 func TestApplyRunInfoDefaultsWithoutFlags(t *testing.T) {
@@ -82,6 +89,23 @@ func TestApplyRunInfoDefaultsWithExplicitFlagsInGitLabCI(t *testing.T) {
 		TriggerData: "0123456789abcdef",
 		RunTime:     80,
 	}, gitlabDefaults)
+
+	assert.Equal(t, "jenkins", info.SourceType)
+	assert.Equal(t, "https://jenkins/job/my-job/1", info.SourceURI)
+	assert.Equal(t, "scm", info.TriggerType)
+	assert.Equal(t, "0123456789abcdef", info.TriggerData)
+	assert.Equal(t, 80, info.RunTime)
+}
+
+// Explicit flags win over the GitHub Actions defaults too.
+func TestApplyRunInfoDefaultsWithExplicitFlagsInGitHubActions(t *testing.T) {
+	info := applyRunInfoDefaults(client.RunInfo{
+		SourceType:  "jenkins",
+		SourceURI:   "https://jenkins/job/my-job/1",
+		TriggerType: "scm",
+		TriggerData: "0123456789abcdef",
+		RunTime:     80,
+	}, githubDefaults)
 
 	assert.Equal(t, "jenkins", info.SourceType)
 	assert.Equal(t, "https://jenkins/job/my-job/1", info.SourceURI)

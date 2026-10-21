@@ -42,7 +42,7 @@ func GetRunInfo(cmd *cobra.Command) (*client.RunInfo, error) {
 	}
 
 	// Fields not given on the command line are filled in from the CI
-	// environment (Bitbucket Pipelines, GitLab CI, ...) when one is detected.
+	// environment (Bitbucket Pipelines, GitLab CI, GitHub Actions, ...) when one is detected.
 	info := applyRunInfoDefaults(client.RunInfo{
 		SourceType:  sourceType,
 		SourceURI:   sourceURI,
