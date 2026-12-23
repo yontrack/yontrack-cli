@@ -69,6 +69,122 @@ interface ProjectEntity {
 "Information about the promotion of a build"
 union BuildPromotionInfoItemData = PromotionLevel | PromotionRun
 
+"Whether the AI assistant is available to the current user, and with which models"
+type AIAssistantAvailability {
+  "Whether the assistant is available to the current user: enabled by the deployer, allowed by the licence, and the user holds the AssistantUse function"
+  available: Boolean!
+  "Model used when the user does not choose one - null when the assistant is not available"
+  defaultModel: String
+  "Maximum length, in characters, of a message of the user - null when the assistant is not available. A longer message is refused."
+  maxMessageLength: Int
+  "Maximum number of turns of a session - null when the assistant is not available. A client warns before it is reached."
+  maxTurnsPerSession: Int
+  "Models the user may choose from - empty when the assistant is not available. A user chooses only when there are several."
+  models: [String!]!
+}
+
+"Daily token budget of a user, across all their sessions. The day is the UTC day."
+type AIAssistantDailyBudget {
+  "Tokens a user may use in a day, input and output"
+  budget: Int!
+  "Whether nothing remains: the turns stop before calling the model"
+  exhausted: Boolean!
+  "Tokens which remain today, never negative"
+  remaining: Int!
+  "When the budget is renewed, the next midnight: UTC, ISO 8601"
+  resetsAt: String!
+  "Tokens used today, by every session - deleted ones included"
+  used: Int!
+}
+
+"Conversation between a user and an AI assistant, made of turns. Visible to its owner only."
+type AIAssistantSession {
+  "ID of the assistant"
+  assistant: String!
+  "What the session is about, if anything"
+  context: AIAssistantSessionContext
+  "When the session started: UTC, ISO 8601"
+  created: String!
+  "Unique ID"
+  id: String!
+  "Total of the input tokens of the calls to the model"
+  inputTokens: Int!
+  "Last message of the user, or last step stored: UTC, ISO 8601"
+  lastActivity: String!
+  "Model the turns of the session call"
+  model: String!
+  "Total of the output tokens of the calls to the model"
+  outputTokens: Int!
+  state: AIAssistantSessionState!
+  "Steps of the session, by turn, then by number"
+  steps(
+    "Only the steps whose number is greater than this one, for polling"
+    since: Int
+  ): [AIAssistantSessionStep!]!
+  "Total of the tokens of the calls to the model"
+  totalTokens: Int!
+  "Number of turns of the session - the messages sent, the one refused by the cap on the turns included. 0 when there is none."
+  turns: Int!
+}
+
+"What an assistant session is about: a type, owned by the feature which started the session, and an ID within that type"
+type AIAssistantSessionContext {
+  "ID of what the session is about, within the type"
+  id: String!
+  "Type of what the session is about"
+  type: String!
+}
+
+type AIAssistantSessionPayload implements PayloadInterface {
+  "List of errors"
+  errors: [PayloadUserError]
+  "The session"
+  session: AIAssistantSession
+}
+
+"Step of an assistant session, stored as soon as it happens"
+type AIAssistantSessionStep {
+  "Cap which ended the turn, for a cap reached"
+  cap: AIAssistantCap
+  "Input tokens of the call to the model, for a model reply"
+  inputTokens: Int!
+  kind: AIAssistantSessionStepKind!
+  "Order in which the step was stored, from 1, per session. A client polls the steps after the last number it got."
+  number: Int!
+  "Output tokens of the call to the model, for a model reply"
+  outputTokens: Int!
+  "Message of the user, text of the model reply, message of an error"
+  text: String
+  "When the step was stored: UTC, ISO 8601"
+  timestamp: String!
+  "Tools the model asked to call, for a model reply"
+  toolCalls: [AIAssistantToolCall!]!
+  "Results of the tools, for tool results"
+  toolResults: [AIAssistantToolResult!]!
+  "Turn the step belongs to, from 1. The steps are shown by turn, then by number."
+  turn: Int!
+}
+
+"Call of a tool by the model"
+type AIAssistantToolCall {
+  "Arguments of the call"
+  arguments: JSON
+  "ID given by the model, which the result refers to"
+  id: String!
+  "Name of the tool"
+  name: String!
+}
+
+"Result of a tool call"
+type AIAssistantToolResult {
+  "Result, as text"
+  content: String!
+  "Name of the tool"
+  name: String!
+  "ID of the tool call"
+  toolCallId: String!
+}
+
 type Account {
   "For an agent, what it did: its events, newest first, on the projects the caller can see (the events without a project for the administrators only). Only the owner of the agent and the administrators read it; anybody else is refused. Empty for a person. A page holds at most 100 events. There is no total count: `pageInfo.nextPage` tells whether there are more events. The events follow the retention of the events. Requires the Agent governance licence (`extension.agents`)."
   agentActivity(
@@ -97,8 +213,10 @@ type Account {
   email: String!
   "Full name of the account"
   fullName: String!
-  "Global role for the account"
-  globalRole: GlobalRole
+  "First global role of the account, by ID. An account may hold several global roles: use globalRoles."
+  globalRole: GlobalRole @deprecated(reason : "Removed in V7. Use globalRoles instead. See #2162")
+  "Global roles of the account, sorted by ID - not those of its groups"
+  globalRoles: [GlobalRole!]!
   "List of groups the account belongs to"
   groups: [AccountGroup!]!
   id: ID!
@@ -108,7 +226,7 @@ type Account {
   owner: Account
   "Security role (admin or none)"
   role: String
-  "List of authentication tokens linked to this account."
+  "List of authentication tokens linked to this account. Readable by the account itself, by the owner of an agent, and by the holders of the account management function."
   tokens: [Token!]!
 }
 
@@ -118,8 +236,10 @@ type AccountGroup {
   "List of authorized projects"
   authorizedProjects: [AuthorizedProject!]!
   description: String
-  "Global role for the account group"
-  globalRole: GlobalRole
+  "First global role of the account group, by ID. A group may hold several global roles: use globalRoles."
+  globalRole: GlobalRole @deprecated(reason : "Removed in V7. Use globalRoles instead. See #2162")
+  "Global roles of the account group, sorted by ID"
+  globalRoles: [GlobalRole!]!
   id: ID!
   name: String
 }
@@ -355,6 +475,8 @@ type AutoPromotionBuildConditions {
   include: String!
   "State of each required promotion level for the build, in branch order"
   promotionLevels: [AutoPromotionPromotionLevelCondition!]!
+  "State of the promotion for the build when the build does not have it - null when the build has it"
+  state: NotGrantedPromotionState
   "State of each required validation stamp for the build, in branch order"
   validationStamps: [AutoPromotionValidationStampCondition!]!
 }
@@ -383,6 +505,10 @@ type AutoPromotionPromotionLevelCondition {
 
 "State of a validation stamp required by an auto promotion, for a build"
 type AutoPromotionValidationStampCondition {
+  "State of the validation when the build is expected to get it and it has not reported (#2283) - null otherwise"
+  expectation: ValidationExpectationState
+  "Does the latest run not count as passed for the auto promotion? False when the validation never ran."
+  failed: Boolean
   "Latest run of the validation stamp for the build - null when it never ran"
   lastRun: ValidationRun
   "Does the latest run count as passed for the auto promotion?"
@@ -392,9 +518,11 @@ type AutoPromotionValidationStampCondition {
 }
 
 "Audit entry for an auto versioning processing order."
-type AutoVersioningAuditEntry {
+type AutoVersioningAuditEntry implements Authorizable {
   "History of the different states"
   audit: [AutoVersioningAuditEntryState!]!
+  "Authorizations for this context"
+  authorizations: [Authorization!]!
   "Elapsed time between the creation of this process and its last state (in ms)"
   duration: Int
   "Automatic retries & manual reschedules this entry is part of"
@@ -650,14 +778,16 @@ type Branch implements Authorizable & ProjectEntity {
   artifactoryPromotionSyncProperty: Property
   "Authorizations for this context"
   authorizations: [Authorization!]!
-  "Auto versioning information for this build, in regards of a parent branch"
+  "Auto versioning information for this build, in regards of a consumer branch, or of a dependency according to refRole."
   autoVersioning(
-    "ID of the parent branch. Is overridden by the buildId argument, but at least one of each is required."
+    "ID of the consumer branch, or of the dependency according to refRole. Is overridden by the buildId argument, but at least one of each is required."
     branchId: Int,
-    "ID of the parent build. Takes precedence on the branchId argument, but at least one of each is required."
+    "ID of the consumer build, or of the dependency according to refRole. Takes precedence on the branchId argument, but at least one of each is required."
     buildId: Int,
-    "Downstream or upstream dependencies (down by default)."
-    direction: AutoVersioningDirection
+    "What buildId or branchId refers to: DOWN for a consumer, UP for a dependency."
+    direction: AutoVersioningDirection @deprecated(reason : "Removed in V7. Use refRole instead. See #2130"),
+    "What buildId or branchId refers to, CONSUMER by default."
+    refRole: AutoVersioningRefRole
   ): BuildAutoVersioning
   "Auto versioning configuration"
   autoVersioningConfig: AutoVersioningConfig
@@ -687,6 +817,11 @@ type Branch implements Authorizable & ProjectEntity {
     "Size of the page"
     size: Int = 20
   ): BuildPaginated
+  "List of branches this branch is a dependency of."
+  consumerLinks(
+    "Number of builds to use to get the consumers"
+    builds: Int
+  ): [BranchLink!]!
   creation: Signature
   "List of decorations"
   decorations(
@@ -695,6 +830,11 @@ type Branch implements Authorizable & ProjectEntity {
   ): [Decoration!]!
   "What a build on this branch has to pass through on its way to an environment"
   deliveryMap: DeliveryMap!
+  "List of branches this branch depends on."
+  dependencyLinks(
+    "Number of builds to use to get the dependencies"
+    builds: Int
+  ): [BranchLink!]!
   description: String
   disabled: Boolean!
   "Display name for this branch or the branch's name if not available"
@@ -703,7 +843,7 @@ type Branch implements Authorizable & ProjectEntity {
   downstreamLinks(
     "Number of builds to use to get the dependencies"
     builds: Int
-  ): [BranchLink!]!
+  ): [BranchLink!]! @deprecated(reason : "Removed in V7. Use dependencyLinks instead. See #2130")
   "Is this branch a favourite of the current user?"
   favourite: Boolean
   "Summary of the security findings of the branch: its open findings by severity, and the number of its accepted and resolved ones. Null for a user who is not granted the view of the findings of the project."
@@ -726,6 +866,10 @@ type Branch implements Authorizable & ProjectEntity {
   "Mock SCM used for testing only"
   mockSCMBranchProperty: Property
   name: String
+  "Whether the branch builds view shows a medal for each auto-promoted level a build does not have yet: the first of the property of the branch, the property of the project and the global settings carrying a value decides."
+  notGrantedMedals: Boolean!
+  "Whether the branch builds view shows a medal for each auto-promoted level a build does not have yet."
+  notGrantedMedalsProperty: Property
   "List of other branches in the same project"
   otherBranches: [Branch!]!
   "Makes a promotion conditional based on the fact that a previous promotion has been granted."
@@ -737,7 +881,7 @@ type Branch implements Authorizable & ProjectEntity {
   promotionStatuses(names: [String!]!): [PromotionRun!]!
   "List of properties"
   properties(
-    "Keeps properties having a value"
+    "Keeps properties having a value, or a stored value which cannot be read"
     hasValue: Boolean = false,
     "Fully qualified name of the property type"
     type: String
@@ -750,9 +894,9 @@ type Branch implements Authorizable & ProjectEntity {
   scmBranchInfo: SCMBranchInfo
   "List of branches this branch is a dependency of."
   upstreamLinks(
-    "Number of builds to use to get the dependencies"
+    "Number of builds to use to get the consumers"
     builds: Int
-  ): [BranchLink!]!
+  ): [BranchLink!]! @deprecated(reason : "Removed in V7. Use consumerLinks instead. See #2130")
   "List of actions available for this entity"
   userMenuActions: [UserMenuAction!]!
   "List of issues reported into the validation run statuses"
@@ -787,7 +931,7 @@ type BranchFindingsSummary {
   acceptedCount: Int!
   "Whether a finding has ever been exposed on this branch, resolved or not. A scan which reports nothing leaves no exposure."
   hasExposures: Boolean!
-  "Findings open on this branch ? exposed there for one of its validation stamps at least ? by maximum severity, every severity present, the most severe first"
+  "Findings open on this branch — exposed there for one of its validation stamps at least — by maximum severity, every severity present, the most severe first"
   open: [FindingSeverityCount!]!
   "Number of findings open on this branch"
   openCount: Int!
@@ -850,14 +994,16 @@ type Build implements Authorizable & ProjectEntity {
     "ID of the promotion level, which must belong to the build's branch"
     promotionLevelId: Int!
   ): AutoPromotionBuildConditions
-  "Auto versioning information for this build, in regards of a parent branch"
+  "Auto versioning information for this build, in regards of a consumer branch, or of a dependency according to refRole."
   autoVersioning(
-    "ID of the parent branch. Is overridden by the buildId argument, but at least one of each is required."
+    "ID of the consumer branch, or of the dependency according to refRole. Is overridden by the buildId argument, but at least one of each is required."
     branchId: Int,
-    "ID of the parent build. Takes precedence on the branchId argument, but at least one of each is required."
+    "ID of the consumer build, or of the dependency according to refRole. Takes precedence on the branchId argument, but at least one of each is required."
     buildId: Int,
-    "Downstream or upstream dependencies (down by default)."
-    direction: AutoVersioningDirection
+    "What buildId or branchId refers to: DOWN for a consumer, UP for a dependency."
+    direction: AutoVersioningDirection @deprecated(reason : "Removed in V7. Use refRole instead. See #2130"),
+    "What buildId or branchId refers to, CONSUMER by default."
+    refRole: AutoVersioningRefRole
   ): BuildAutoVersioning
   "Reference to branch"
   branch: Branch
@@ -892,6 +1038,11 @@ type Build implements Authorizable & ProjectEntity {
   jenkinsBuildProperty: Property
   "State of this build in every slot of its project, in environment order"
   journey: [BuildSlotJourney!]!
+  "The last build before this one, on its branch and in build order, which matches a build filter. The `count` of the filter is ignored, and a `since*` criterion makes it not applicable. An empty filter gives the previous build."
+  lastBuildBefore(
+    "Build filter, applied on the branch of this build"
+    filter: StandardBuildFilter!
+  ): BuildBefore!
   "List of links."
   linkProperty: Property
   "Associates an arbitrary message (and its type) to an entity. Will be displayed as a decorator in the UI."
@@ -903,6 +1054,8 @@ type Build implements Authorizable & ProjectEntity {
   name: String
   "Next build"
   nextBuild: Build
+  "Auto-promoted levels of this build's branch which this build does not have, in branch order, with their current state - empty when the branch does not show their medals (see `Branch.notGrantedMedals`)"
+  notGrantedPromotions: [NotGrantedPromotion!]!
   "Previous build"
   previousBuild: Build
   "Information about the promotions of this build"
@@ -916,7 +1069,7 @@ type Build implements Authorizable & ProjectEntity {
   ): [PromotionRun!]!
   "List of properties"
   properties(
-    "Keeps properties having a value"
+    "Keeps properties having a value, or a stored value which cannot be read"
     hasValue: Boolean = false,
     "Fully qualified name of the property type"
     type: String
@@ -987,6 +1140,8 @@ type Build implements Authorizable & ProjectEntity {
     "Size of the page"
     size: Int = 20
   ): BuildLinkPaginated
+  "Validations which this build is expected to get and which have not reported: in flight, or stuck beyond the limit learned from their history. Only the latest 40 builds of a branch are tracked. Computed once per request for the whole branch."
+  validationExpectations: [ValidationExpectation!]!
   "Validations for this build"
   validationRuns(
     "Maximum number of validation runs"
@@ -1007,6 +1162,8 @@ type Build implements Authorizable & ProjectEntity {
     "Validation stamp to filter upon"
     validationStamp: String
   ): ValidationRunPaginated
+  "Starts of the validations of this build, reported by their pipelines - one per validation stamp, the latest, kept once its run reports"
+  validationStarts: [ValidationRunStart!]!
   "Validations per validation stamp"
   validations(
     "Offset for the page"
@@ -1045,6 +1202,16 @@ type BuildAutoVersioning {
   lastEligibleBuild: Build
   "Last auto versioning entry for this dependency."
   status: AutoVersioningAuditEntry
+}
+
+"The last build before a given one, on its branch and in build order, which matches a build filter."
+type BuildBefore {
+  "Matching build, null when none matches or when the filter cannot apply"
+  build: Build
+  "Number of builds from the matching build to the given one: 1 for the previous build. Null when there is no matching build."
+  distance: Int
+  "Why the filter cannot apply on the branch, null when it can"
+  error: String
 }
 
 "Form to create a new build filter."
@@ -1485,6 +1652,12 @@ type Dashboard {
   asYaml: String!
   authorizations: DashboardAuthorizations!
   name: String!
+  """
+  The private widget definitions this dashboard uses, sorted by name. A shared dashboard uses
+  only shared definitions: these ones are shared together with the dashboard when
+  `shareDashboard` is called with `shareWidgetDefinitions`.
+  """
+  privateWidgetDefinitions: [WidgetDefinition!]!
   userScope: DashboardContextUserScope!
   uuid: String!
   widgets: [WidgetInstance!]!
@@ -1579,6 +1752,22 @@ type DeleteBranchMetaInfoPropertyByIdPayload implements Payload {
 
 "Output type for the deleteBranchMetaInfoProperty mutation."
 type DeleteBranchMetaInfoPropertyPayload implements Payload {
+  "Branch updated"
+  branch: Branch
+  "List of errors"
+  errors: [UserError]
+}
+
+"Output type for the deleteBranchNotGrantedMedalsPropertyById mutation."
+type DeleteBranchNotGrantedMedalsPropertyByIdPayload implements Payload {
+  "Branch updated"
+  branch: Branch
+  "List of errors"
+  errors: [UserError]
+}
+
+"Output type for the deleteBranchNotGrantedMedalsProperty mutation."
+type DeleteBranchNotGrantedMedalsPropertyPayload implements Payload {
   "Branch updated"
   branch: Branch
   "List of errors"
@@ -1971,6 +2160,22 @@ type DeleteProjectMetaInfoPropertyPayload implements Payload {
   project: Project
 }
 
+"Output type for the deleteProjectNotGrantedMedalsPropertyById mutation."
+type DeleteProjectNotGrantedMedalsPropertyByIdPayload implements Payload {
+  "List of errors"
+  errors: [UserError]
+  "Project updated"
+  project: Project
+}
+
+"Output type for the deleteProjectNotGrantedMedalsProperty mutation."
+type DeleteProjectNotGrantedMedalsPropertyPayload implements Payload {
+  "List of errors"
+  errors: [UserError]
+  "Project updated"
+  project: Project
+}
+
 "Output type for the deleteProject mutation."
 type DeleteProjectPayload implements Payload {
   "List of errors"
@@ -2243,6 +2448,22 @@ type DeleteValidationStampNonAgentEvidencePropertyByIdPayload implements Payload
 
 "Output type for the deleteValidationStampNonAgentEvidenceProperty mutation."
 type DeleteValidationStampNonAgentEvidencePropertyPayload implements Payload {
+  "List of errors"
+  errors: [UserError]
+  "Validation stamp updated"
+  validationStamp: ValidationStamp
+}
+
+"Output type for the deleteValidationStampValidationSchedulePropertyById mutation."
+type DeleteValidationStampValidationSchedulePropertyByIdPayload implements Payload {
+  "List of errors"
+  errors: [UserError]
+  "Validation stamp updated"
+  validationStamp: ValidationStamp
+}
+
+"Output type for the deleteValidationStampValidationScheduleProperty mutation."
+type DeleteValidationStampValidationSchedulePropertyPayload implements Payload {
   "List of errors"
   errors: [UserError]
   "Validation stamp updated"
@@ -2736,17 +2957,22 @@ type FavouriteProjectPayload implements Payload {
 
 "One known weakness (a vulnerability, a code issue, a secret, a DAST alert) at one location of one project, identified by its scanner, its external ID and its location."
 type Finding {
-  "Acceptance recorded by the most recent observation of the finding. Null when this observation carries none, or when all the observations have been purged."
+  "Acceptance recorded by the most recent observation of the finding on an enabled branch. Null when this observation carries none, or when there is none: all purged, or all on disabled branches."
   acceptance: FindingAcceptance
-  "Exposure of the finding on the branches of its project, resolved or not, one entry per branch and validation stamp, by branch name then stamp name"
+  "How long the finding has been exposed: its longest ongoing period on one branch for one stamp, and the length of its last exposure episode. Over the branches which count toward its state in its project, or over one branch only."
+  exposedFor(
+    "Name of the branch whose periods count, instead of the branches which count in the project"
+    branch: String
+  ): FindingExposedFor
+  "Exposure of the finding on the enabled branches of its project, resolved or not, one entry per branch and validation stamp, by branch name then stamp name"
   exposures: [FindingExposure!]!
   "Identifier given by the scanner, like a CVE or a rule ID"
   externalId: String!
   "Time of the first observation"
   firstSeen: LocalDateTime!
-  "Where and when the finding was first seen: the start of the earliest period of its exposures, with its branch, its stamp, its run and its build. Null when it has no exposure."
+  "Where and when the finding was first seen: the start of the earliest period of its exposures on the enabled branches, with its branch, its stamp, its run and its build. Null when it has no exposure."
   firstSeenIn: FindingSighting
-  "History of the finding, the most recent first: the start and the end of each period of its exposures, the changes of acceptance within them, and its observations, grouped between these."
+  "History of the finding on the enabled branches, the most recent first: the start and the end of each period of its exposures, the changes of acceptance within them, and its observations, grouped between these."
   history(
     "Offset for the page"
     offset: Int = 0,
@@ -2763,7 +2989,7 @@ type Finding {
   location: String!
   "Maximum severity across the observations of the finding"
   maxSeverity: FindingSeverity!
-  "Observations of the finding, the most recent first, optionally restricted to a branch, a validation stamp and a time range (both ends included)"
+  "Observations of the finding, the most recent first, optionally restricted to a branch, a validation stamp and a time range (both ends included). The ones of the disabled branches are left out, unless their branch is asked for."
   observations(
     "ID of the branch of the observations"
     branchId: Int,
@@ -2780,13 +3006,13 @@ type Finding {
   ): FindingObservationPaginated
   "Project the finding belongs to"
   project: Project!
-  "Time the finding was resolved in its project, if it is"
+  "Time the finding was resolved in its project, if it is. Null when the finding is exposed only on branches which do not count: outside the branch model, or disabled."
   resolvedAt: LocalDateTime
   "Where and when the finding resolved in its project: the latest end of a period of its exposures on the branches which count, with its branch, its stamp, its run and its build. Null unless the finding is resolved in its project."
   resolvedIn: FindingSighting
   "Name of the scanner which reported the finding"
   scanner: String!
-  "State of the finding in its project, rolled up from its exposure on the branches which count: the branches matched by the branch model of the project (all of them when it has none), the disabled branches left out. Evaluated when it is read, so that an acceptance past its expiry stops counting."
+  "State of the finding in its project, rolled up from its exposure on the branches which count: the branches matched by the branch model of the project (all of them when it has none), the disabled branches left out. Evaluated when it is read, so that an acceptance past its expiry stops counting. Null when the finding is exposed only on branches which do not count: outside the branch model, or disabled."
   state: FindingState
   "Short description of the finding"
   title: String!
@@ -2820,6 +3046,26 @@ type FindingAcceptedSpan {
   to: LocalDateTime
 }
 
+"How long a security finding has been exposed on a set of branches: its longest ongoing period on one branch for one stamp, and the length of its last exposure episode — the union of its periods, which merge when they overlap or touch."
+type FindingExposedFor {
+  "Whether the exposure of the longest ongoing period is accepted"
+  accepted: Boolean!
+  "Branch of the longest ongoing period. Null when none is ongoing."
+  branch: Branch
+  "Length of the last exposure episode in seconds, until now while it is ongoing: for a fixed finding, how long its last fix took. Null when the finding has no period."
+  lastEpisodeSeconds: Long
+  "Whether a period is ongoing"
+  ongoing: Boolean!
+  "Duration of the longest ongoing period in seconds, until now. Null when none is ongoing."
+  ongoingSeconds: Long
+  "Whether the longest ongoing period follows an earlier period of the same branch and stamp"
+  reopened: Boolean!
+  "Start of the longest ongoing period. Null when none is ongoing."
+  since: LocalDateTime
+  "Validation stamp of the longest ongoing period. Null when none is ongoing."
+  validationStamp: ValidationStamp
+}
+
 "A security finding is exposed on a branch while the latest scan of the same stamp on that branch reports it."
 type FindingExposure {
   "Last day this acceptance holds, as an ISO date (YYYY-MM-DD), if any"
@@ -2828,7 +3074,7 @@ type FindingExposure {
   accepted: Boolean!
   "Branch the finding is exposed on"
   branch: Branch!
-  "Whether the branch counts toward the state of the finding in its project: matched by the branch model of the project (every branch when it has none, without SCM), and not disabled. A branch which does not count still exposes the finding."
+  "Whether the branch counts toward the state of the finding in its project: matched by the branch model of the project (every branch when it has none, without SCM). A branch which does not count still exposes the finding."
   counts: Boolean!
   "Periods of the exposure, the oldest first: one per stretch from the first run which reported the finding to the first run which no longer did. A reopening starts a new period."
   periods: [FindingExposurePeriod!]!
@@ -2848,6 +3094,11 @@ type FindingExposure {
 type FindingExposurePeriod {
   "Stretches of the period during which the finding was reported under an acceptance, the oldest first"
   acceptedSpans: [FindingAcceptedSpan!]!
+  "This period read against a build filter: the first build at or after its end, and before the next period starts, which matches the filter. Null while the period is open. The `count` of the filter is ignored, and a `since*` criterion makes it NOT_APPLICABLE."
+  boundary(
+    "Build filter, applied by name on the branch of the period"
+    filter: StandardBuildFilter!
+  ): FindingPeriodBoundary
   "Duration of the period in seconds, until now while it is open. An accepted stretch counts as exposed."
   durationSeconds: Long!
   "Time of the run which ended the period, null while it is open"
@@ -2943,6 +3194,20 @@ type FindingPaginated {
   pageItems: [Finding!]!
 }
 
+"The first build at or after the end of a period of an exposure, and before the next period starts, which matches a build filter chosen by the reader. It is a way of reading a period and is never stored."
+type FindingPeriodBoundary {
+  "Matching build, for MATCHED only"
+  build: Build
+  "Duration in seconds from the start of the period to the boundary, or to now for NONE_YET. Null otherwise."
+  durationSeconds: Long
+  "Why the filter cannot apply, for NOT_APPLICABLE only"
+  reason: String
+  "Outcome for this period"
+  status: FindingPeriodBoundaryStatus!
+  "When the build started to match, and never before the end of the period, for MATCHED only"
+  time: LocalDateTime
+}
+
 "Number of security findings having a given maximum severity"
 type FindingSeverityCount {
   "Number of findings"
@@ -2969,9 +3234,9 @@ type FindingSighting {
 type FindingsBranchSummary {
   "Branch"
   branch: Branch!
-  "Whether this branch counts for the state of the findings of the project: matched by the branch model of the project, and not disabled"
+  "Whether this branch counts for the state of the findings of the project: matched by the branch model of the project"
   counting: Boolean!
-  "Findings open on this branch ? exposed there for one of its validation stamps at least ? by maximum severity, every severity present, the most severe first"
+  "Findings open on this branch — exposed there for one of its validation stamps at least — by maximum severity, every severity present, the most severe first"
   open: [FindingSeverityCount!]!
   "Number of findings open on this branch"
   openCount: Int!
@@ -2981,7 +3246,7 @@ type FindingsBranchSummary {
 type FindingsSummary {
   "Number of accepted findings of the project"
   acceptedCount: Int!
-  "Branches a finding has been exposed on, resolved or not, the most exposed first: by number of open critical findings, then of high ones, and so on, then by name"
+  "Enabled branches a finding has been exposed on, resolved or not, the most exposed first: by number of open critical findings, then of high ones, and so on, then by name"
   branches: [FindingsBranchSummary!]!
   "Open findings of the project by maximum severity, every severity present, the most severe first"
   open: [FindingSeverityCount!]!
@@ -3295,6 +3560,18 @@ type GrantGlobalRoleToAccountPayload implements Payload {
   errors: [UserError]
 }
 
+"Output type for the grantProjectRoleToAccountGroup mutation."
+type GrantProjectRoleToAccountGroupPayload implements Payload {
+  "List of errors"
+  errors: [UserError]
+}
+
+"Output type for the grantProjectRoleToAccount mutation."
+type GrantProjectRoleToAccountPayload implements Payload {
+  "List of errors"
+  errors: [UserError]
+}
+
 "Mapping between an IdP group and a Yontrack group"
 type GroupMapping {
   "Yontrack group"
@@ -3364,6 +3641,14 @@ type HookResponse {
   infoLink: HookInfoLink
   "Type of response"
   type: HookResponseType!
+}
+
+"Authentication type of an HTTP configuration"
+type HttpAuthenticator {
+  "Authentication display name"
+  displayName: String!
+  "Authentication type"
+  type: String!
 }
 
 "Application information"
@@ -3563,6 +3848,8 @@ type JiraConfiguration {
 type JobActionResult {
   "Error message"
   error: String
+  "For launchJob: whether the job was triggered, or is already running"
+  launchStatus: JobLaunchStatus
   "Result"
   ok: Boolean!
 }
@@ -3748,6 +4035,10 @@ type JobStatus {
   progressText: String!
   "runCount field"
   runCount: Int
+  "Replica running the job, if running: its host name, the name of its pod in Kubernetes"
+  runningOn: String
+  "Start of the current run, if running"
+  runningSince: LocalDateTime
   "schedule field"
   schedule: Schedule!
   "state field"
@@ -4105,6 +4396,10 @@ type Mutation {
     "Input for the mutation"
     input: CreateWebhookInput
   ): CreateWebhookPayload
+  "Creates a widget definition, as a draft private to its author"
+  createWidgetDefinitionDraft(input: CreateWidgetDefinitionDraftInput!): WidgetDefinitionPayload
+  "Deletes an assistant session of the current user, with its steps. Its tokens stay in the daily budget of the user."
+  deleteAIAssistantSession(input: DeleteAIAssistantSessionInput!): DeletionPayload
   "Deletes an account"
   deleteAccount(
     "Input for the mutation"
@@ -4160,6 +4455,16 @@ type Mutation {
     "Input for the mutation"
     input: DeleteBranchMetaInfoPropertyByIdInput
   ): DeleteBranchMetaInfoPropertyByIdPayload
+  "Deletes the not-granted medals property on a branch identified by name."
+  deleteBranchNotGrantedMedalsProperty(
+    "Input for the mutation"
+    input: DeleteBranchNotGrantedMedalsPropertyInput
+  ): DeleteBranchNotGrantedMedalsPropertyPayload
+  "Deletes the not-granted medals property on a branch."
+  deleteBranchNotGrantedMedalsPropertyById(
+    "Input for the mutation"
+    input: DeleteBranchNotGrantedMedalsPropertyByIdInput
+  ): DeleteBranchNotGrantedMedalsPropertyByIdPayload
   "Deletes the validation on release/label property on a branch identified by name."
   deleteBranchReleaseValidationProperty(
     "Input for the mutation"
@@ -4287,16 +4592,16 @@ type Mutation {
     "Input for the mutation"
     input: DeleteGenericPropertyInput
   ): DeleteGenericPropertyPayload
-  "Removes any global role from an account"
+  "Removes all the global roles of an account"
   deleteGlobalRoleFromAccount(
     "Input for the mutation"
     input: DeleteGlobalRoleFromAccountInput
-  ): DeleteGlobalRoleFromAccountPayload
-  "Removes any global role from an account group"
+  ): DeleteGlobalRoleFromAccountPayload @deprecated(reason : "Removed in V7. Use revokeGlobalRoleFromAccount instead. See #2162")
+  "Removes all the global roles of an account group"
   deleteGlobalRoleFromAccountGroup(
     "Input for the mutation"
     input: DeleteGlobalRoleFromAccountGroupInput
-  ): DeleteGlobalRoleFromAccountGroupPayload
+  ): DeleteGlobalRoleFromAccountGroupPayload @deprecated(reason : "Removed in V7. Use revokeGlobalRoleFromAccountGroup instead. See #2162")
   "Deletes a Jenkins configuration"
   deleteJenkinsConfiguration(
     "Input for the mutation"
@@ -4429,6 +4734,16 @@ type Mutation {
     "Input for the mutation"
     input: DeleteProjectMetaInfoPropertyByIdInput
   ): DeleteProjectMetaInfoPropertyByIdPayload
+  "Deletes the not-granted medals property on a project identified by name."
+  deleteProjectNotGrantedMedalsProperty(
+    "Input for the mutation"
+    input: DeleteProjectNotGrantedMedalsPropertyInput
+  ): DeleteProjectNotGrantedMedalsPropertyPayload
+  "Deletes the not-granted medals property on a project."
+  deleteProjectNotGrantedMedalsPropertyById(
+    "Input for the mutation"
+    input: DeleteProjectNotGrantedMedalsPropertyByIdInput
+  ): DeleteProjectNotGrantedMedalsPropertyByIdPayload
   "Deletes the sonarQube property on a project identified by name."
   deleteProjectSonarQubeProperty(
     "Input for the mutation"
@@ -4609,11 +4924,23 @@ type Mutation {
     "Input for the mutation"
     input: DeleteValidationStampNonAgentEvidencePropertyByIdInput
   ): DeleteValidationStampNonAgentEvidencePropertyByIdPayload
+  "Deletes the validation schedule property on a validation stamp identified by name."
+  deleteValidationStampValidationScheduleProperty(
+    "Input for the mutation"
+    input: DeleteValidationStampValidationSchedulePropertyInput
+  ): DeleteValidationStampValidationSchedulePropertyPayload
+  "Deletes the validation schedule property on a validation stamp."
+  deleteValidationStampValidationSchedulePropertyById(
+    "Input for the mutation"
+    input: DeleteValidationStampValidationSchedulePropertyByIdInput
+  ): DeleteValidationStampValidationSchedulePropertyByIdPayload
   "Deleting an existing webhook"
   deleteWebhook(
     "Input for the mutation"
     input: DeleteWebhookInput
   ): DeleteWebhookPayload
+  "Deletes a widget definition, with the draft opened on it"
+  deleteWidgetDefinition(input: DeleteWidgetDefinitionInput!): DeletionPayload
   "Disables an existing branch"
   disableBranch(
     "Input for the mutation"
@@ -4729,17 +5056,27 @@ type Mutation {
     "Input for the mutation"
     input: GitHubIngestionValidateDataByRunIdInput
   ): GitHubIngestionValidateDataByRunIdPayload
-  "Grants a global role to an account"
+  "Grants a global role to an account, keeping the other global roles it holds. Does nothing when the account already holds the role."
   grantGlobalRoleToAccount(
     "Input for the mutation"
     input: GrantGlobalRoleToAccountInput
   ): GrantGlobalRoleToAccountPayload
-  "Grants a global role to an account group"
+  "Grants a global role to an account group, keeping the other global roles it holds. Does nothing when the group already holds the role."
   grantGlobalRoleToAccountGroup(
     "Input for the mutation"
     input: GrantGlobalRoleToAccountGroupInput
   ): GrantGlobalRoleToAccountGroupPayload
-  "Launches a job"
+  "Grants a project role to an account, keeping the other roles it holds on the project. Does nothing when the account already holds the role."
+  grantProjectRoleToAccount(
+    "Input for the mutation"
+    input: GrantProjectRoleToAccountInput
+  ): GrantProjectRoleToAccountPayload
+  "Grants a project role to an account group, keeping the other roles it holds on the project. Does nothing when the group already holds the role."
+  grantProjectRoleToAccountGroup(
+    "Input for the mutation"
+    input: GrantProjectRoleToAccountGroupInput
+  ): GrantProjectRoleToAccountGroupPayload
+  "Launches a job, unless it is already running, on any replica: launchStatus tells which"
   launchJob(id: Int!): JobActionResult!
   "Launches an existing workflow"
   launchWorkflow(
@@ -4766,7 +5103,7 @@ type Mutation {
     "Input for the mutation"
     input: MapGroupInput
   ): MapGroupPayload
-  "Deletes a mock SCM repository and everything it holds. The mock SCM keeps its repositories on the bean, where they outlive the entities pointing at them, and derives a commit id from the position of the commit on its branch ? so anything registering the same commits twice starts here."
+  "Deletes a mock SCM repository and everything it holds. The mock SCM keeps its repositories on the bean, where they outlive the entities pointing at them, and derives a commit id from the position of the commit on its branch — so anything registering the same commits twice starts here."
   mockScmDeleteRepository(
     "Input for the mutation"
     input: MockScmDeleteRepositoryInput
@@ -4781,6 +5118,8 @@ type Mutation {
     "Input for the mutation"
     input: MockScmRegisterIssueInput
   ): MockScmRegisterIssuePayload
+  "Opens a draft on a published widget definition, which is left untouched. Returns the draft already opened by the current user if any."
+  openWidgetDefinitionDraft(input: OpenWidgetDefinitionDraftInput!): WidgetDefinitionPayload
   "Overriding a rule into a pipeline"
   overridePipelineRule(
     "Input for the mutation"
@@ -4802,6 +5141,8 @@ type Mutation {
     "Input for the mutation"
     input: PostQueueInput
   ): PostQueuePayload
+  "Publishes the draft of a widget definition, once its content is checked: a draft with problems is not published, and the payload lists them. A draft opened on a published definition replaces its content, which keeps its ID, and is removed."
+  publishWidgetDefinition(input: PublishWidgetDefinitionInput!): WidgetDefinitionPayload
   "Deletes all auto-versioning audit entries"
   purgeAutoVersioningAuditEntries: PurgeAutoVersioningAuditEntriesPayload
   "Purging all records for Hook messages"
@@ -4871,6 +5212,26 @@ type Mutation {
   ): RevokeAllAgentTokensPayload
   "Revokes all tokens"
   revokeAllTokens: RevokeAllTokensPayload
+  "Revokes one global role from an account, keeping the other global roles it holds"
+  revokeGlobalRoleFromAccount(
+    "Input for the mutation"
+    input: RevokeGlobalRoleFromAccountInput
+  ): RevokeGlobalRoleFromAccountPayload
+  "Revokes one global role from an account group, keeping the other global roles it holds"
+  revokeGlobalRoleFromAccountGroup(
+    "Input for the mutation"
+    input: RevokeGlobalRoleFromAccountGroupInput
+  ): RevokeGlobalRoleFromAccountGroupPayload
+  "Revokes one project role from an account, keeping the other roles it holds on the project"
+  revokeProjectRoleFromAccount(
+    "Input for the mutation"
+    input: RevokeProjectRoleFromAccountInput
+  ): RevokeProjectRoleFromAccountPayload
+  "Revokes one project role from an account group, keeping the other roles it holds on the project"
+  revokeProjectRoleFromAccountGroup(
+    "Input for the mutation"
+    input: RevokeProjectRoleFromAccountGroupInput
+  ): RevokeProjectRoleFromAccountGroupPayload
   "Revoke the given token"
   revokeToken(
     "Input for the mutation"
@@ -4900,6 +5261,8 @@ type Mutation {
     "Input for the mutation"
     input: SaveSlotWorkflowInput
   ): SaveSlotWorkflowPayload
+  "Saves the draft of a widget definition: a plain overwrite, without any check of its content"
+  saveWidgetDefinitionDraft(input: SaveWidgetDefinitionDraftInput!): WidgetDefinitionPayload
   "Saves a workflow which is defined as YAML"
   saveYamlWorkflow(
     "Input for the mutation"
@@ -4912,6 +5275,8 @@ type Mutation {
   ): ScheduleAutoVersioningPayload
   "Selects a dashboard"
   selectDashboard(input: SelectDashboardInput!): SelectDashboardPayload
+  "Sends a message to an assistant session of the current user: a new turn, processed after the previous ones. Returns at once, with the session running: poll its steps."
+  sendAIAssistantMessage(input: SendAIAssistantMessageInput!): AIAssistantSessionPayload
   "Sets the auto versioning configuration for a branch"
   setAutoVersioningConfig(
     "Input for the mutation"
@@ -4957,6 +5322,16 @@ type Mutation {
     "Input for the mutation"
     input: SetBranchMetaInfoPropertyByIdInput
   ): SetBranchMetaInfoPropertyByIdPayload
+  "Set the not-granted medals property on a branch identified by name."
+  setBranchNotGrantedMedalsProperty(
+    "Input for the mutation"
+    input: SetBranchNotGrantedMedalsPropertyInput
+  ): SetBranchNotGrantedMedalsPropertyPayload
+  "Set the not-granted medals property on a branch."
+  setBranchNotGrantedMedalsPropertyById(
+    "Input for the mutation"
+    input: SetBranchNotGrantedMedalsPropertyByIdInput
+  ): SetBranchNotGrantedMedalsPropertyByIdPayload
   "Sets a property on a branch identified by name"
   setBranchProperty(
     "Input for the mutation"
@@ -5172,6 +5547,16 @@ type Mutation {
     "Input for the mutation"
     input: SetProjectMetaInfoPropertyByIdInput
   ): SetProjectMetaInfoPropertyByIdPayload
+  "Set the not-granted medals property on a project identified by name."
+  setProjectNotGrantedMedalsProperty(
+    "Input for the mutation"
+    input: SetProjectNotGrantedMedalsPropertyInput
+  ): SetProjectNotGrantedMedalsPropertyPayload
+  "Set the not-granted medals property on a project."
+  setProjectNotGrantedMedalsPropertyById(
+    "Input for the mutation"
+    input: SetProjectNotGrantedMedalsPropertyByIdInput
+  ): SetProjectNotGrantedMedalsPropertyByIdPayload
   "Sets a property on a project identified by name"
   setProjectProperty(
     "Input for the mutation"
@@ -5367,6 +5752,16 @@ type Mutation {
     "Input for the mutation"
     input: SetValidationStampPropertyByIdInput
   ): SetValidationStampPropertyByIdPayload
+  "Set the validation schedule property on a validation stamp identified by name."
+  setValidationStampValidationScheduleProperty(
+    "Input for the mutation"
+    input: SetValidationStampValidationSchedulePropertyInput
+  ): SetValidationStampValidationSchedulePropertyPayload
+  "Set the validation schedule property on a validation stamp."
+  setValidationStampValidationSchedulePropertyById(
+    "Input for the mutation"
+    input: SetValidationStampValidationSchedulePropertyByIdInput
+  ): SetValidationStampValidationSchedulePropertyByIdPayload
   "Creates or updates a CHML validation stamp"
   setupCHMLValidationStamp(
     "Input for the mutation"
@@ -5407,13 +5802,20 @@ type Mutation {
     "Input for the mutation"
     input: ShareBuildFilterInput
   ): ShareBuildFilterPayload
-  "Shares a dashboard"
+  """
+  Shares a private dashboard, which cannot be undone. A shared dashboard uses only shared widget
+  definitions: see `shareWidgetDefinitions` in the input.
+  """
   shareDashboard(input: ShareDashboardInput!): ShareDashboardPayload
   "Shares or updates a filter at project level"
   shareSCMFileChangeFilter(
     "Input for the mutation"
     input: ShareSCMFileChangeFilterInput
   ): ShareSCMFileChangeFilterPayload
+  "Shares a private published widget definition with every user"
+  shareWidgetDefinition(input: ShareWidgetDefinitionInput!): WidgetDefinitionPayload
+  "Starts an assistant session for the current user, with no turn yet"
+  startAIAssistantSession(input: StartAIAssistantSessionInput!): AIAssistantSessionPayload
   "Starts a pipeline for a slot and a build"
   startSlotPipeline(
     "Input for the mutation"
@@ -5424,7 +5826,17 @@ type Mutation {
     "Input for the mutation"
     input: StartSlotPipelineDeploymentInput
   ): StartSlotPipelineDeploymentPayload
-  "Stops a job"
+  "Reports a validation of a build, identified by its name, as started by its pipeline. The latest start of a validation replaces the previous one."
+  startValidationRun(
+    "Input for the mutation"
+    input: StartValidationRunInput
+  ): StartValidationRunPayload
+  "Reports a validation of a build, identified by its ID, as started by its pipeline. The latest start of a validation replaces the previous one."
+  startValidationRunById(
+    "Input for the mutation"
+    input: StartValidationRunByIdInput
+  ): StartValidationRunByIdPayload
+  "Stops a job, on whichever replica it runs"
   stopJob(id: Int!): JobActionResult!
   "Stopping a running workflow. Does not do anything if already stopped."
   stopWorkflow(
@@ -5651,6 +6063,14 @@ type NameValue {
   value: String!
 }
 
+"Auto-promoted level which a build does not have, with its state"
+type NotGrantedPromotion {
+  "Promotion level the build does not have"
+  promotionLevel: PromotionLevel!
+  "State of the promotion for the build"
+  state: NotGrantedPromotionState!
+}
+
 "Notification channel"
 type NotificationChannel {
   "enabled field"
@@ -5871,14 +6291,16 @@ type Project implements Authorizable & ProjectEntity {
   disabled: Boolean!
   "Is this project a favourite of the current user?"
   favourite: Boolean
-  "Security findings of the project, the most severe first, then the most recently seen. Empty for a user who is not granted the view of the findings of the project."
+  "Security findings of the project, by default the most severe first, then the most recently seen. The findings exposed only on branches which do not count — outside the branch model, or disabled — are left out, unless the filter asks for one of these branches. Empty for a user who is not granted the view of the findings of the project."
   findings(
     "Filter on the findings"
     filter: FindingFilter,
     "Offset for the page"
     offset: Int = 0,
     "Size of the page"
-    size: Int = 20
+    size: Int = 20,
+    "Order of the findings, applied before the page is cut. DEFAULT when not given."
+    sort: FindingSort
   ): FindingPaginated
   "Summary of the security findings of the project: its open findings by severity, and their exposure per branch. Null for a user who is not granted the view of the findings of the project."
   findingsSummary: FindingsSummary
@@ -5909,6 +6331,8 @@ type Project implements Authorizable & ProjectEntity {
   "Mock SCM used for testing only"
   mockSCMProjectProperty: Property
   name: String
+  "Whether the branch builds view shows a medal for each auto-promoted level a build does not have yet."
+  notGrantedMedalsProperty: Property
   "Makes a promotion conditional based on the fact that a previous promotion has been granted."
   previousPromotionConditionProperty: Property
   "Authorisations for the project"
@@ -5923,7 +6347,7 @@ type Project implements Authorizable & ProjectEntity {
   ): [String!]!
   "List of properties"
   properties(
-    "Keeps properties having a value"
+    "Keeps properties having a value, or a stored value which cannot be read"
     hasValue: Boolean = false,
     "Fully qualified name of the property type"
     type: String
@@ -6100,7 +6524,7 @@ type PromotionLevel implements Authorizable & ProjectEntity {
   ): PromotionRunPaginated
   "List of properties"
   properties(
-    "Keeps properties having a value"
+    "Keeps properties having a value, or a stored value which cannot be read"
     hasValue: Boolean = false,
     "Fully qualified name of the property type"
     type: String
@@ -6173,7 +6597,7 @@ type PromotionRun implements Authorizable & ProjectEntity {
   promotionLevel: PromotionLevel!
   "List of properties"
   properties(
-    "Keeps properties having a value"
+    "Keeps properties having a value, or a stored value which cannot be read"
     hasValue: Boolean = false,
     "Fully qualified name of the property type"
     type: String
@@ -6202,6 +6626,8 @@ type PromotionRunPaginated {
 type Property {
   "True is the field is editable"
   editable: Boolean
+  "When the stored value of the property cannot be read, the reason why. The value is then null. Null when the property is fine."
+  error: String
   "Property type"
   type: PropertyType
   "JSON representation of the value"
@@ -6292,6 +6718,22 @@ type Query {
     "Restricts the list to the agents of this owner, given by email"
     owner: String
   ): [Account!]!
+  "Whether the AI assistant is available to the current user - enabled by the deployer allowed by the licence, and the user holds the AssistantUse function - and which models are listed."
+  aiAssistant: AIAssistantAvailability!
+  "Daily token budget of the current user: what was used today and what remains. Refused when the assistant is not available to the current user."
+  aiAssistantDailyBudget: AIAssistantDailyBudget!
+  "Whether a session of the current user about this was deleted after a time without activity, having had at least one message, with no session started about it since. Refused when the assistant is not available to the current user."
+  aiAssistantExpiredSession(
+    "What the session was about"
+    context: AIAssistantSessionContextInput!
+  ): Boolean!
+  "Gets an assistant session of the current user, null when it does not exist or belongs to somebody else - administrators included. Refused when the assistant is not available to the current user."
+  aiAssistantSession(id: String!): AIAssistantSession
+  "Assistant sessions of the current user, the most recently active first. Refused when the assistant is not available to the current user."
+  aiAssistantSessions(
+    "Only the sessions about this"
+    context: AIAssistantSessionContextInput
+  ): [AIAssistantSession!]!
   "Public keys of the instance, with which the endorsements of the entries of its trails are verified - empty while no key exists"
   auditTrailKeys: [AuditTrailKey!]!
   "Status of the audit trail: licence, evidence storage and instance key - requires the global settings"
@@ -6467,7 +6909,7 @@ type Query {
     "ID of the finding"
     id: Int!
   ): Finding
-  "Security findings having the given external ID (a CVE, a rule ID) across all the projects, by project name. Only the projects whose findings the user is granted the view of are searched."
+  "Security findings having the given external ID (a CVE, a rule ID) across all the projects, by project name. Only the projects whose findings the user is granted the view of are searched. The findings exposed only on branches which do not count — outside the branch model, or disabled — are left out."
   findings(
     "External ID of the findings"
     externalId: String!
@@ -6540,6 +6982,10 @@ type Query {
     "Size of the page"
     size: Int = 20
   ): HookRecordingPaginated
+  "List of the authentication types of an HTTP configuration"
+  httpAuthenticators: [HttpAuthenticator!]!
+  "Base URL under which the backend reaches its own mock deployment API, to use in an HTTP configuration. Only where the mock deployment API is enabled."
+  httpMockDeploymentsUrl: String!
   "Gets information about the application"
   info: Info
   "List of issue services"
@@ -6644,6 +7090,8 @@ type Query {
   ): ProjectPaginated
   "List of permission targets"
   permissionTargets(
+    "ID of the project to grant a role on. When set, the search needs the management of the permissions of this project instead of the global management of the accounts."
+    projectId: Int,
     "Part of the name of the permission target to look for"
     token: String
   ): [PermissionTarget!]!
@@ -6817,14 +7265,21 @@ type Query {
     "Maximum number of results to return"
     size: Int = 20,
     "Query string"
-    token: String @deprecated(reason : "Use query. Will be removed in 7.0."),
+    token: String @deprecated(reason : "Removed in V7. Use query instead. See #2140"),
     "Result type"
-    type: String @deprecated(reason : "Use types. Will be removed in 7.0."),
+    type: String @deprecated(reason : "Removed in V7. Use types instead. See #2140"),
     "IDs of the types of results to look into. All of them by default."
     types: [String!]
   ): SearchResults!
   "List of types of search results"
   searchResultTypes: [SearchResultType!]!
+  "Security findings of all the projects whose external ID contains the given text, ignoring case, one per external ID, open, accepted or resolved, ranked by the number of projects in which they are open, then by severity, the highest first, then by external ID. A blank text finds nothing. Only the projects whose findings the user is granted the view of are searched. The findings exposed only on branches which do not count — outside the branch model, or disabled — are left out."
+  searchedFindings(
+    "Maximum number of findings to return, at most 100"
+    size: Int = 20,
+    "Text the external IDs contain, ignoring case"
+    text: String!
+  ): [RankedFinding!]!
   "Ontrack settings"
   settings: Settings!
   "List of existing admission rules"
@@ -6896,6 +7351,21 @@ type Query {
     "Name of the webhook"
     name: String
   ): [Webhook!]!
+  "Blocks the view of a widget definition can be made of, sorted by key"
+  widgetBlocks: [WidgetBlock!]!
+  "Gets a widget definition by ID, null if it does not exist or cannot be seen by the current user"
+  widgetDefinition(id: String!): WidgetDefinition
+  "Checks the content of a widget definition the way publishing does, without saving or publishing anything"
+  widgetDefinitionValidation(input: WidgetDefinitionValidationInput!): WidgetDefinitionValidation!
+  "Widget definitions the current user can see: the shared ones, their own private ones and their own drafts, sorted by name"
+  widgetDefinitions(
+    "Keeps only the definitions with this scope"
+    scope: WidgetDefinitionScope,
+    "Keeps only the definitions in this state"
+    state: WidgetDefinitionState
+  ): [WidgetDefinition!]!
+  "JSON schema of the view of a widget definition: the shape of a view, the bindings and every registered block. Also downloadable from the Resources page, as `widget-view`."
+  widgetViewSchema: JSON!
   "Gets an existing workflow instance using its ID"
   workflowInstance(
     "ID of the workflow instance"
@@ -6951,6 +7421,8 @@ type QueuePayload {
   id: String!
   "ID of the target processor"
   processor: String!
+  "Why the message is processed read-only, as it was dispatched. When absent, the message is not processed read-only."
+  readOnly: JSON
 }
 
 "QueueRecordFilterInfo"
@@ -7175,6 +7647,30 @@ type RevokeAllAgentTokensPayload implements Payload {
 
 "Output type for the revokeAllTokens mutation."
 type RevokeAllTokensPayload implements Payload {
+  "List of errors"
+  errors: [UserError]
+}
+
+"Output type for the revokeGlobalRoleFromAccountGroup mutation."
+type RevokeGlobalRoleFromAccountGroupPayload implements Payload {
+  "List of errors"
+  errors: [UserError]
+}
+
+"Output type for the revokeGlobalRoleFromAccount mutation."
+type RevokeGlobalRoleFromAccountPayload implements Payload {
+  "List of errors"
+  errors: [UserError]
+}
+
+"Output type for the revokeProjectRoleFromAccountGroup mutation."
+type RevokeProjectRoleFromAccountGroupPayload implements Payload {
+  "List of errors"
+  errors: [UserError]
+}
+
+"Output type for the revokeProjectRoleFromAccount mutation."
+type RevokeProjectRoleFromAccountPayload implements Payload {
   "List of errors"
   errors: [UserError]
 }
@@ -7557,9 +8053,9 @@ type SearchResults {
   "Message about the search, for example when the search index is being built"
   message: String
   "Information about the current page"
-  pageInfo: PageInfo @deprecated(reason : "Use total, and the offset and size arguments. Will be removed in 7.0.")
+  pageInfo: PageInfo @deprecated(reason : "Removed in V7. Use total, with the offset and size arguments, instead. See #2140")
   "Items in the current page"
-  pageItems: [SearchResult!]! @deprecated(reason : "Use items. Will be removed in 7.0.")
+  pageItems: [SearchResult!]! @deprecated(reason : "Removed in V7. Use items instead. See #2140")
   "Total number of results, for what the user can see: the sum of the counts of the facets"
   total: Int!
 }
@@ -7653,6 +8149,22 @@ type SetBranchMetaInfoPropertyByIdPayload implements Payload {
 
 "Output type for the setBranchMetaInfoProperty mutation."
 type SetBranchMetaInfoPropertyPayload implements Payload {
+  "Branch updated"
+  branch: Branch
+  "List of errors"
+  errors: [UserError]
+}
+
+"Output type for the setBranchNotGrantedMedalsPropertyById mutation."
+type SetBranchNotGrantedMedalsPropertyByIdPayload implements Payload {
+  "Branch updated"
+  branch: Branch
+  "List of errors"
+  errors: [UserError]
+}
+
+"Output type for the setBranchNotGrantedMedalsProperty mutation."
+type SetBranchNotGrantedMedalsPropertyPayload implements Payload {
   "Branch updated"
   branch: Branch
   "List of errors"
@@ -8003,6 +8515,22 @@ type SetProjectMetaInfoPropertyPayload implements Payload {
   project: Project
 }
 
+"Output type for the setProjectNotGrantedMedalsPropertyById mutation."
+type SetProjectNotGrantedMedalsPropertyByIdPayload implements Payload {
+  "List of errors"
+  errors: [UserError]
+  "Project updated"
+  project: Project
+}
+
+"Output type for the setProjectNotGrantedMedalsProperty mutation."
+type SetProjectNotGrantedMedalsPropertyPayload implements Payload {
+  "List of errors"
+  errors: [UserError]
+  "Project updated"
+  project: Project
+}
+
 "Output type for the setProjectPropertyById mutation."
 type SetProjectPropertyByIdPayload implements Payload {
   "List of errors"
@@ -8307,6 +8835,22 @@ type SetValidationStampPropertyByIdPayload implements Payload {
 
 "Output type for the setValidationStampProperty mutation."
 type SetValidationStampPropertyPayload implements Payload {
+  "List of errors"
+  errors: [UserError]
+  "Validation stamp updated"
+  validationStamp: ValidationStamp
+}
+
+"Output type for the setValidationStampValidationSchedulePropertyById mutation."
+type SetValidationStampValidationSchedulePropertyByIdPayload implements Payload {
+  "List of errors"
+  errors: [UserError]
+  "Validation stamp updated"
+  validationStamp: ValidationStamp
+}
+
+"Output type for the setValidationStampValidationScheduleProperty mutation."
+type SetValidationStampValidationSchedulePropertyPayload implements Payload {
   "List of errors"
   errors: [UserError]
   "Validation stamp updated"
@@ -8749,6 +9293,22 @@ type StartSlotPipelinePayload implements Payload {
   pipeline: SlotPipeline
 }
 
+"Output type for the startValidationRunById mutation."
+type StartValidationRunByIdPayload implements Payload {
+  "List of errors"
+  errors: [UserError]
+  "Start of the validation"
+  validationRunStart: ValidationRunStart
+}
+
+"Output type for the startValidationRun mutation."
+type StartValidationRunPayload implements Payload {
+  "List of errors"
+  errors: [UserError]
+  "Start of the validation"
+  validationRunStart: ValidationRunStart
+}
+
 "StepIngestionConfigValidation"
 type StepIngestionConfigValidation {
   "Description for the validation stamp"
@@ -8885,6 +9445,8 @@ type Token {
   lastUsed: LocalDateTime
   "Name of the token"
   name: String
+  "A read-only token reads what its account can read, and changes nothing. Chosen when the token is generated, and never changed."
+  readOnly: Boolean
   "Validity flag, computed in regard to current time."
   valid: Boolean
   "Date until the end of validity."
@@ -9066,6 +9628,8 @@ type User {
   idpGroups: [String!]!
   "List of groups that have been mapped to the user from their IdP groups"
   mappedGroups: [AccountGroup!]!
+  "Is the token of the current call read-only? Read it before acting rather than discovering the limit by being refused. Null when the call did not use a token."
+  tokenReadOnly: Boolean
 }
 
 "Representation of an error."
@@ -9201,6 +9765,8 @@ type ValidateJsonWorkflowPayload implements Payload {
 }
 
 type Validation {
+  "Number of validation runs of the build for this validation stamp, per last status of the runs. Statuses without any run are not listed. Computed once per build for all its validation stamps."
+  runStatusCounts: [ValidationRunStatusCount!]!
   "Associated validation runs"
   validationRuns(
     "Maximum number of validation runs"
@@ -9228,6 +9794,52 @@ type ValidationDataTypeDescriptor {
   feature: ExtensionFeatureDescription
   "ID (FQDN) of the validation data type"
   id: String
+}
+
+"Validation which a build is expected to get and which has not reported (running, waiting, stuck, scheduled or superseded)"
+type ValidationExpectation {
+  "Minutes since the creation of the build - since the start of the validation when limitFrom is START, or for a re-run"
+  elapsedMinutes: Int
+  "Number of the preceding builds looked at (at most 20)"
+  historyBuilds: Int
+  "Number of the preceding builds (at most 20) having a run of the validation stamp"
+  historyRuns: Int
+  "For a validation stamp which only runs on a schedule, on the latest build of the branch, and which the latest build waits for: its last run on the branch - null otherwise"
+  lastRun: ValidationRun
+  "Number of builds the limit is learned from"
+  limitBuilds: Int
+  "Which rule gave the limit: learned from the starts (START) or from the creation of the builds (BUILD) - null for a validation which only runs on a schedule, on the latest build"
+  limitFrom: ValidationExpectationLimitFrom
+  "Limit after which the validation is stuck, in minutes, learned from the history of the stamp (limitFrom says how) - null when fewer than 5 builds have a run of it"
+  limitMinutes: Int
+  "For a validation stamp with a schedule which already ran on the build, the number of scheduled runs missed since its last run - null otherwise"
+  missedScheduledRuns: Int
+  "For a validation stamp with a schedule which already ran on the build, the first fire time of its schedule after its last run - null otherwise"
+  nextExpectedRun: LocalDateTime
+  "For a validation stamp which only runs on a schedule, on the latest build of the branch: the next fire time of the schedule"
+  nextRun: LocalDateTime
+  "Names of the auto-promoted levels requiring the validation stamp - empty when only the history expects it"
+  requiredBy: [String!]!
+  "A re-run: a start after the last run of the validation stamp on the build, whose result the cell keeps"
+  rerun: Boolean
+  "For a validation stamp which only runs on a schedule, on the latest build of the branch: the scheduled run the build waits for, the first fire time of the schedule after the creation of the build"
+  scheduledRun: LocalDateTime
+  "Link to the pipeline run, given with the start"
+  startUrl: String
+  "When the pipeline reported the validation as started - null when it did not, or when the stamp reported since"
+  startedAt: LocalDateTime
+  "Running, waiting, stuck, scheduled or superseded"
+  state: ValidationExpectationState!
+  "Why the validation is stuck - null when it is not"
+  stuckReason: ValidationExpectationStuckReason
+  "For a superseded validation, the nearest newer build having a run of the stamp - null when none has one yet"
+  supersededBy: Build
+  "For a superseded validation, the name of the nearest newer build having a run of the stamp - null when none has one yet"
+  supersededByBuildName: String
+  "For a validation stamp which only runs on a schedule, on the latest build of the branch: the median time between a scheduled run starting and reporting, in minutes - null when fewer than 5 runs"
+  typicalDurationMinutes: Int
+  "ID of the validation stamp"
+  validationStampId: Int!
 }
 
 "Association between an issue and some validation runs."
@@ -9274,7 +9886,7 @@ type ValidationRun implements Authorizable & ProjectEntity {
   name: String
   "List of properties"
   properties(
-    "Keeps properties having a value"
+    "Keeps properties having a value, or a stored value which cannot be read"
     hasValue: Boolean = false,
     "Fully qualified name of the property type"
     type: String
@@ -9313,6 +9925,20 @@ type ValidationRunPaginated {
   pageItems: [ValidationRun!]!
 }
 
+"Start of a validation of a build, reported by its pipeline before its result"
+type ValidationRunStart {
+  "ID of the build"
+  buildId: Int
+  "When the validation started, and who reported it"
+  creation: Signature!
+  "When the validation started"
+  startedAt: LocalDateTime!
+  "Link to the pipeline run, if any"
+  url: String
+  "Validation stamp which is started"
+  validationStamp: ValidationStamp!
+}
+
 type ValidationRunStatus implements Authorizable {
   "Description with links."
   annotatedDescription: String
@@ -9330,6 +9956,14 @@ type ValidationRunStatus implements Authorizable {
   statusID: ValidationRunStatusID
 }
 
+"Number of validation runs having a given last status"
+type ValidationRunStatusCount {
+  "Number of runs"
+  count: Int!
+  "Last status of the runs"
+  statusID: ValidationRunStatusID!
+}
+
 type ValidationRunStatusID {
   "List of following statuses"
   followingStatuses: [String!]!
@@ -9341,6 +9975,27 @@ type ValidationRunStatusID {
   passed: Boolean
   "root field"
   root: Boolean
+}
+
+"Schedule of the runs of a validation stamp"
+type ValidationSchedule {
+  "Cron expression, as entered"
+  cron: String!
+  "Readable form of the cron, such as \"Every 15 minutes\", or the cron itself"
+  description: String!
+  "Next expected run for a build: the first fire time of the cron after the creation of the last run of the build for this validation stamp. Null when the build has no run."
+  nextExpectedRun(
+    "ID of the build"
+    buildId: Int!
+  ): LocalDateTime
+  "Which build each scheduled run validates: SAME_BUILD (the build under test) or LATEST_BUILD (the latest build of the branch) (#2284)"
+  runsOn: String!
+  "Time zone in which the cron is evaluated"
+  timeZone: String!
+  "Optional command to start a run by hand (#2284)"
+  triggerText: String
+  "Optional link to the CI job running the validation, to start a run by hand (#2284)"
+  triggerUrl: String
 }
 
 type ValidationStamp implements Authorizable & ProjectEntity {
@@ -9379,7 +10034,7 @@ type ValidationStamp implements Authorizable & ProjectEntity {
   nonAgentEvidenceProperty: Property
   "List of properties"
   properties(
-    "Keeps properties having a value"
+    "Keeps properties having a value, or a stored value which cannot be read"
     hasValue: Boolean = false,
     "Fully qualified name of the property type"
     type: String
@@ -9402,6 +10057,10 @@ type ValidationStamp implements Authorizable & ProjectEntity {
     "Size of the page"
     size: Int = 20
   ): ValidationRunPaginated
+  "Schedule of the runs of the validation stamp, null when it has none"
+  validationSchedule: ValidationSchedule
+  "Cron schedule of the runs of a validation stamp: for validations running on the build under test, such as a soak test every 15 minutes on the canary, or only in a scheduled job on the latest build of the branch, such as a nightly one."
+  validationScheduleProperty: Property
   "Workflows which have been launched by a notification on an event for this entity, most recent first. Resolved by scanning the 100 most recent workflow notification records for this entity, so the list may be truncated on entities which accumulate many of them, like a project or a branch."
   workflowInstances: [WorkflowInstance!]!
 }
@@ -9459,9 +10118,9 @@ type Webhook {
 
 "Webhook authenticator"
 type WebhookAuthenticator {
-  "Webhook authentication display name"
+  "Authentication display name"
   displayName: String!
-  "Webhook authentication identifier"
+  "Authentication type"
   type: String!
 }
 
@@ -9512,6 +10171,114 @@ type Widget {
   key: String!
   name: String!
   preferredHeight: Int!
+}
+
+"Type of block the view of a widget definition can be made of, registered by Yontrack or one of its extensions"
+type WidgetBlock {
+  "What the block displays"
+  description: String!
+  "Unique key of the block: its `type` in a view, and the path of its frontend component"
+  key: String!
+  "Display name of the block"
+  name: String!
+  "JSON schema of the options of the block. Its `$ref` are relative to the schema given by `widgetViewSchema`."
+  optionsSchema: JSON!
+}
+
+"Named, user-authored description of a widget: a GraphQL query, the variables it declares and a view"
+type WidgetDefinition {
+  authorizations: WidgetDefinitionAuthorizations!
+  description: String!
+  "For a published definition, the draft the current user has opened on it"
+  draft: WidgetDefinition
+  "For a draft opened on a published definition, the ID of that definition"
+  draftOf: String
+  id: String!
+  name: String!
+  "Account owning the definition - for a draft, its author. Null when the account does not exist any longer."
+  owner: WidgetDefinitionOwner
+  "GraphQL query"
+  query: String!
+  scope: WidgetDefinitionScope!
+  state: WidgetDefinitionState!
+  "Variables declared by the definition"
+  variables: [WidgetDefinitionVariable!]!
+  "How the result of the query is displayed"
+  view: JSON
+}
+
+"What the current user can do with a widget definition"
+type WidgetDefinitionAuthorizations {
+  delete: Boolean!
+  "Saving a draft, or opening a draft on a published definition and publishing it"
+  edit: Boolean!
+  share: Boolean!
+}
+
+"Who owns a widget definition: what names the account, and nothing else of it"
+type WidgetDefinitionOwner {
+  "Full name of a person, display name of an agent"
+  fullName: String!
+  "ID of the account"
+  id: Int!
+}
+
+type WidgetDefinitionPayload implements PayloadInterface {
+  "List of errors"
+  errors: [PayloadUserError]
+  "When a draft is not published because of its content, every problem of that content"
+  problems: [WidgetDefinitionProblem!]
+  "Widget definition: the draft, or the published definition after a publication or a sharing"
+  widgetDefinition: WidgetDefinition
+}
+
+"One reason why the content of a widget definition cannot be published"
+type WidgetDefinitionProblem {
+  "Kind of problem"
+  code: WidgetDefinitionProblemCode!
+  "For a problem in the text of the query, its column there, starting at 1"
+  column: Int
+  "For a problem in the text of the query, its line there, starting at 1"
+  line: Int
+  "Where the problem is, as a JSON Pointer into the content: `/name`, `/query`, `/variables/0`, `/view/blocks/0/options/title`"
+  location: String!
+  "What is wrong, for the author"
+  message: String!
+}
+
+"Result of the checks which make the content of a widget definition publishable"
+type WidgetDefinitionValidation {
+  "Every problem of the content: name, query, variables, then view"
+  problems: [WidgetDefinitionProblem!]!
+  "True when the content has no problem"
+  valid: Boolean!
+}
+
+"Variable declared by a widget definition. The value of an entity is stored by name: an object with the `project`, `branch` and `name` fields its type needs."
+type WidgetDefinitionVariable {
+  "For a choice, the values to choose from"
+  choices: [String!]
+  "Default value"
+  default: JSON
+  "Display name"
+  label: String!
+  "Name of the variable. For any type but an entity, also the variable of the GraphQL query which receives the value."
+  name: String!
+  "If a value is required"
+  required: Boolean!
+  "For an entity, the variables of the GraphQL query which receive each part of the value"
+  targets: WidgetDefinitionVariableTargets
+  type: WidgetDefinitionVariableType!
+}
+
+"Variables of the GraphQL query which receive each part of the value of an entity variable"
+type WidgetDefinitionVariableTargets {
+  "Variable receiving the name of the branch"
+  branch: String
+  "Variable receiving the name of the promotion level or of the validation stamp"
+  name: String
+  "Variable receiving the name of the project"
+  project: String
 }
 
 type WidgetInstance {
@@ -9644,6 +10411,40 @@ type WorkflowValidation {
   errors: [String!]!
 }
 
+"Cap on the use of the assistant, set by the configuration"
+enum AIAssistantCap {
+  "Daily token budget of the user"
+  DAILY_BUDGET
+  "Maximum number of tokens in a turn"
+  TOKENS_PER_TURN
+  "Maximum number of tool calls in a turn"
+  TOOL_CALLS_PER_TURN
+  "Maximum number of turns of a session"
+  TURNS_PER_SESSION
+}
+
+"Whether a turn of an assistant session is being processed"
+enum AIAssistantSessionState {
+  "No turn being processed: the session waits for a message"
+  IDLE
+  "A turn is being processed, or waiting to be"
+  RUNNING
+}
+
+"Kind of a step of an assistant session"
+enum AIAssistantSessionStepKind {
+  "A cap was reached: the turn is over, the text says which cap, in words for the user"
+  CAP_REACHED
+  "The turn failed: it is over"
+  ERROR
+  "Reply of the model to one call: a text, tool calls, or both"
+  MODEL_REPLY
+  "Results of the tools called by the previous model reply"
+  TOOL_RESULTS
+  "Message of the user, the first step of a turn"
+  USER_MESSAGE
+}
+
 "Kind of an account: a person, or a registered agent"
 enum AccountKind {
   "A registered agent: a non-human principal acting with its own API tokens, owned by a human account"
@@ -9707,7 +10508,7 @@ enum AutoVersioningAuditState {
   THROTTLED
 }
 
-"List of directions when getting auto versioning information between two builds."
+"What the reference build or branch is when getting auto versioning information between two builds: DOWN for a consumer, UP for a dependency."
 enum AutoVersioningDirection {
   DOWN
   UP
@@ -9726,6 +10527,12 @@ enum AutoVersioningNotificationScope {
 enum AutoVersioningPushMode {
   PR
   PUSH
+}
+
+"What the reference build or branch is when getting auto versioning information between two builds."
+enum AutoVersioningRefRole {
+  CONSUMER
+  DEPENDENCY
 }
 
 "Where a build stands in a slot"
@@ -9806,6 +10613,14 @@ enum FindingKind {
   SECRETS
 }
 
+"How a period of an exposure which ended reads against a build filter. MATCHED: a build matches, at or after the end of the period and before the next one. NONE_YET: no build matches yet, and the finding has not come back. NOT_REACHED: the finding came back before any build matched. NOT_APPLICABLE: the filter cannot apply to this branch."
+enum FindingPeriodBoundaryStatus {
+  MATCHED
+  NONE_YET
+  NOT_APPLICABLE
+  NOT_REACHED
+}
+
 "Why a security finding was resolved on a branch. ABSENT: the latest scan of the stamp on the branch does not report it."
 enum FindingResolutionReason {
   ABSENT
@@ -9818,6 +10633,12 @@ enum FindingSeverity {
   LOW
   MEDIUM
   UNKNOWN
+}
+
+"Order of the findings of a project. DEFAULT: the most severe first, then the most recently seen. EXPOSED_FOR: the longest exposed first, by their longest ongoing period on one branch for one stamp, then in the default order; the findings without any ongoing period, the resolved ones among them, come last."
+enum FindingSort {
+  DEFAULT
+  EXPOSED_FOR
 }
 
 "State of a security finding in its project, rolled up from its exposure on the branches which count, or on one branch. OPEN: exposed without any acceptance holding. ACCEPTED: not open, but exposed under an acceptance which holds. RESOLVED: neither open nor accepted."
@@ -9870,6 +10691,16 @@ enum JobHistoryItemStatus {
   SUCCESS
 }
 
+"Answer to a request to run a job now"
+enum JobLaunchStatus {
+  "The job is already running, on this replica or another one: it is not run again"
+  ALREADY_RUNNING
+  "The job is invalid or disabled, and cannot run"
+  NOT_RUNNABLE
+  "The job runs once, now, on any replica"
+  TRIGGERED
+}
+
 "Global state of a job"
 enum JobState {
   DISABLED
@@ -9897,6 +10728,16 @@ enum MessageType {
   INFO
   SUCCESS
   WARNING
+}
+
+"State of an auto-promoted level which a build does not have, the first of these values which applies: FAILED when the latest run of a required validation does not pass, SUPERSEDED when a required validation only runs on a schedule and its runs went to a newer build, BLOCKED when a required validation is stuck, SCHEDULED when a required validation waits for its scheduled run, PENDING when a required validation is in flight, MISSING otherwise."
+enum NotGrantedPromotionState {
+  BLOCKED
+  FAILED
+  MISSING
+  PENDING
+  SCHEDULED
+  SUPERSEDED
 }
 
 "Type of result for a notification"
@@ -10057,6 +10898,28 @@ enum TrailVerificationProblemType {
   UNKNOWN_KEY
 }
 
+"Which rule gave the limit of an expected validation"
+enum ValidationExpectationLimitFrom {
+  BUILD
+  START
+}
+
+"State of a validation which a build is expected to get and which has not reported"
+enum ValidationExpectationState {
+  RUNNING
+  SCHEDULED
+  STUCK
+  SUPERSEDED
+  WAITING
+}
+
+"Why a validation is stuck"
+enum ValidationExpectationStuckReason {
+  LIMIT
+  MISSED_SCHEDULED_RUNS
+  SCHEDULED_RUN_MISSED
+}
+
 "Defines how validation runs should be sorted"
 enum ValidationRunSortingMode {
   ID
@@ -10069,6 +10932,79 @@ enum ValidationStampFilterScope {
   BRANCH
   GLOBAL
   PROJECT
+}
+
+"Kind of problem in the content of a widget definition"
+enum WidgetDefinitionProblemCode {
+  "The definition has no name"
+  NAME_REQUIRED
+  "The query is not valid against the GraphQL schema of this instance"
+  QUERY_INVALID
+  "The query goes over one of the limits on the cost of a query"
+  QUERY_LIMIT
+  "The operation is a mutation or a subscription"
+  QUERY_NOT_A_QUERY
+  "The query does not hold exactly one operation"
+  QUERY_OPERATION_COUNT
+  "The definition has no query"
+  QUERY_REQUIRED
+  "The query is not GraphQL"
+  QUERY_SYNTAX
+  "The type of a variable of the query does not fit the variable of the definition feeding it"
+  QUERY_VARIABLE_TYPE
+  "A variable of the query is not declared by the definition"
+  QUERY_VARIABLE_UNDECLARED
+  "A variable of the definition cannot be used as it is declared"
+  VARIABLE_INVALID
+  "A binding reads a dataset which the view does not declare, or not above it"
+  VIEW_DATA_REFERENCE
+  "The view does not follow the schema of the views"
+  VIEW_INVALID
+  "A path of the view is not a well-formed JSON Pointer"
+  VIEW_POINTER
+  "The definition has no view"
+  VIEW_REQUIRED
+  "A transform follows one which reduces the array to a number"
+  VIEW_TRANSFORM_ORDER
+  "A block of the view has a type which this instance does not know"
+  VIEW_UNKNOWN_BLOCK
+  "A binding reads a variable which the definition does not declare"
+  VIEW_VARIABLE_REFERENCE
+}
+
+"""
+ =================================================================================
+ Widget definitions
+ =================================================================================
+"""
+enum WidgetDefinitionScope {
+  "Seen by its owner only"
+  PRIVATE
+  "Seen by every user"
+  SHARED
+}
+
+enum WidgetDefinitionState {
+  "Being written: private to its author, and never placed on a dashboard"
+  DRAFT
+  "Can be placed on a dashboard"
+  PUBLISHED
+}
+
+enum WidgetDefinitionVariableType {
+  BOOLEAN
+  "A branch: its project and its name"
+  BRANCH
+  "One value among the choices of the variable"
+  CHOICE
+  NUMBER
+  "A project: its name"
+  PROJECT
+  "A promotion level: its project, its branch and its name"
+  PROMOTION_LEVEL
+  STRING
+  "A validation stamp: its project, its branch and its name"
+  VALIDATION_STAMP
 }
 
 "Status of a node in a workflow"
@@ -10102,6 +11038,14 @@ scalar Long
 
 "UUID"
 scalar UUID
+
+"What an assistant session is about"
+input AIAssistantSessionContextInput {
+  "ID of what the session is about, within the type, at most 200 characters"
+  id: String!
+  "Type of what the session is about, at most 100 characters"
+  type: String!
+}
 
 "Input type for the addSlotWorkflow mutation."
 input AddSlotWorkflowInput {
@@ -10749,6 +11693,21 @@ input CreateWebhookInput {
   url: String!
 }
 
+input CreateWidgetDefinitionDraftInput {
+  description: String! = ""
+  name: String!
+  "GraphQL query"
+  query: String! = ""
+  variables: [WidgetDefinitionVariableInput!]! = []
+  "How the result of the query is displayed"
+  view: JSON
+}
+
+input DeleteAIAssistantSessionInput {
+  "ID of a session of the current user"
+  id: String!
+}
+
 "Input type for the deleteAccountGroup mutation."
 input DeleteAccountGroupInput {
   "ID of the account group"
@@ -10815,6 +11774,20 @@ input DeleteBranchMetaInfoPropertyByIdInput {
 
 "Input type for the deleteBranchMetaInfoProperty mutation."
 input DeleteBranchMetaInfoPropertyInput {
+  "Branch name"
+  branch: String!
+  "Project name"
+  project: String!
+}
+
+"Input type for the deleteBranchNotGrantedMedalsPropertyById mutation."
+input DeleteBranchNotGrantedMedalsPropertyByIdInput {
+  "ID of the branch"
+  id: Int!
+}
+
+"Input type for the deleteBranchNotGrantedMedalsProperty mutation."
+input DeleteBranchNotGrantedMedalsPropertyInput {
   "Branch name"
   branch: String!
   "Project name"
@@ -10917,9 +11890,9 @@ input DeleteBuildGitLabPipelineRunPropertyInput {
 input DeleteBuildLinksInput {
   "ID of the build from which links must be deleted"
   fromBuild: Int!
-  "Name of the target project ? if null, links to all projects are deleted"
+  "Name of the target project — if null, links to all projects are deleted"
   project: String
-  "Qualifier to match ? if null, links with any qualifier are deleted"
+  "Qualifier to match — if null, links with any qualifier are deleted"
   qualifier: String
 }
 
@@ -11182,6 +12155,18 @@ input DeleteProjectMetaInfoPropertyByIdInput {
 
 "Input type for the deleteProjectMetaInfoProperty mutation."
 input DeleteProjectMetaInfoPropertyInput {
+  "Project name"
+  project: String!
+}
+
+"Input type for the deleteProjectNotGrantedMedalsPropertyById mutation."
+input DeleteProjectNotGrantedMedalsPropertyByIdInput {
+  "ID of the project"
+  id: Int!
+}
+
+"Input type for the deleteProjectNotGrantedMedalsProperty mutation."
+input DeleteProjectNotGrantedMedalsPropertyInput {
   "Project name"
   project: String!
 }
@@ -11464,10 +12449,31 @@ input DeleteValidationStampNonAgentEvidencePropertyInput {
   validation: String!
 }
 
+"Input type for the deleteValidationStampValidationSchedulePropertyById mutation."
+input DeleteValidationStampValidationSchedulePropertyByIdInput {
+  "ID of the validation stamp"
+  id: Int!
+}
+
+"Input type for the deleteValidationStampValidationScheduleProperty mutation."
+input DeleteValidationStampValidationSchedulePropertyInput {
+  "Branch name"
+  branch: String!
+  "Project name"
+  project: String!
+  "Validation name"
+  validation: String!
+}
+
 "Input type for the deleteWebhook mutation."
 input DeleteWebhookInput {
   "Name of the webhook to delete"
   name: String!
+}
+
+input DeleteWidgetDefinitionInput {
+  "ID of the widget definition to delete"
+  id: String!
 }
 
 "Input type for the disableBranch mutation."
@@ -11671,12 +12677,16 @@ input GenerateAgentTokenInput {
   id: Int!
   "Name of the token, unique for the agent"
   name: String!
+  "Is the token read-only: it reads what the agent can read, and changes nothing. Never changes afterwards. False when not set."
+  readOnly: Boolean
 }
 
 "Input type for the generateToken mutation."
 input GenerateTokenInput {
-  "name field"
+  "Name of the token, unique for the account"
   name: String!
+  "Is the token read-only: it reads what its account can read, and changes nothing. Never changes afterwards. False when not set."
+  readOnly: Boolean
 }
 
 input GenericBuildFilter {
@@ -11842,18 +12852,38 @@ input GitHubIngestionValidationDataInput {
 
 "Input type for the grantGlobalRoleToAccountGroup mutation."
 input GrantGlobalRoleToAccountGroupInput {
-  "accountGroupId field"
+  "ID of the account group"
   accountGroupId: Int!
-  "globalRole field"
+  "ID of the global role to grant"
   globalRole: String!
 }
 
 "Input type for the grantGlobalRoleToAccount mutation."
 input GrantGlobalRoleToAccountInput {
-  "accountId field"
+  "ID of the account"
   accountId: Int!
-  "globalRole field"
+  "ID of the global role to grant"
   globalRole: String!
+}
+
+"Input type for the grantProjectRoleToAccountGroup mutation."
+input GrantProjectRoleToAccountGroupInput {
+  "ID of the account group"
+  accountGroupId: Int!
+  "ID of the project"
+  projectId: Int!
+  "ID of the project role to grant"
+  projectRole: String!
+}
+
+"Input type for the grantProjectRoleToAccount mutation."
+input GrantProjectRoleToAccountInput {
+  "ID of the account"
+  accountId: Int!
+  "ID of the project"
+  projectId: Int!
+  "ID of the project role to grant"
+  projectRole: String!
 }
 
 "Recording filter input for hook messages"
@@ -12014,6 +13044,10 @@ input MockScmDeleteRepositoryInput {
 
 "Input type for the mockScmRegisterCommit mutation."
 input MockScmRegisterCommitInput {
+  "Name of the author of the commit, `unknown` if not set"
+  author: String
+  "Email of the author of the commit"
+  authorEmail: String
   "Commit message"
   message: String!
   "Name of the mock SCM repository"
@@ -12032,6 +13066,11 @@ input MockScmRegisterIssueInput {
   repository: String!
   "Issue type, which is what a change log groups its issues by"
   type: String
+}
+
+input OpenWidgetDefinitionDraftInput {
+  "ID of the published widget definition"
+  id: String!
 }
 
 "Input type for the overridePipelineRule mutation."
@@ -12096,6 +13135,11 @@ input PropertyFilter {
   type: String
   "value field"
   value: String
+}
+
+input PublishWidgetDefinitionInput {
+  "ID of the draft"
+  id: String!
 }
 
 "Recording filter input for queue messages"
@@ -12204,6 +13248,42 @@ input RevokeAgentTokenInput {
 input RevokeAllAgentTokensInput {
   "ID of the agent"
   id: Int!
+}
+
+"Input type for the revokeGlobalRoleFromAccountGroup mutation."
+input RevokeGlobalRoleFromAccountGroupInput {
+  "ID of the account group"
+  accountGroupId: Int!
+  "ID of the global role to revoke"
+  globalRole: String!
+}
+
+"Input type for the revokeGlobalRoleFromAccount mutation."
+input RevokeGlobalRoleFromAccountInput {
+  "ID of the account"
+  accountId: Int!
+  "ID of the global role to revoke"
+  globalRole: String!
+}
+
+"Input type for the revokeProjectRoleFromAccountGroup mutation."
+input RevokeProjectRoleFromAccountGroupInput {
+  "ID of the account group"
+  accountGroupId: Int!
+  "ID of the project"
+  projectId: Int!
+  "ID of the project role to revoke"
+  projectRole: String!
+}
+
+"Input type for the revokeProjectRoleFromAccount mutation."
+input RevokeProjectRoleFromAccountInput {
+  "ID of the account"
+  accountId: Int!
+  "ID of the project"
+  projectId: Int!
+  "ID of the project role to revoke"
+  projectRole: String!
 }
 
 "Input type for the revokeToken mutation."
@@ -12337,6 +13417,18 @@ input SaveSlotWorkflowInput {
   workflow: JSON!
 }
 
+input SaveWidgetDefinitionDraftInput {
+  description: String! = ""
+  "ID of the draft"
+  id: String!
+  name: String!
+  "GraphQL query"
+  query: String! = ""
+  variables: [WidgetDefinitionVariableInput!]! = []
+  "How the result of the query is displayed"
+  view: JSON
+}
+
 "Input type for the saveYamlWorkflow mutation."
 input SaveYamlWorkflowInput {
   "workflow field"
@@ -12372,6 +13464,13 @@ input SemanticChangeLogTemplatingServiceConfig {
   issues: Boolean
   "List of type=title sections"
   sections: [String!]
+}
+
+input SendAIAssistantMessageInput {
+  "ID of a session of the current user"
+  sessionId: String!
+  "Message of the user"
+  text: String!
 }
 
 "Input type for the setAutoVersioningConfigByName mutation."
@@ -12458,6 +13557,24 @@ input SetBranchMetaInfoPropertyInput {
   branch: String!
   "List of meta info"
   items: [MetaInfoPropertyItemInput!]!
+  "Project name"
+  project: String!
+}
+
+"Input type for the setBranchNotGrantedMedalsPropertyById mutation."
+input SetBranchNotGrantedMedalsPropertyByIdInput {
+  "Shows, in the branch builds view, a medal for each auto-promoted level a build does not have yet."
+  enabled: Boolean!
+  "ID of the branch"
+  id: Int!
+}
+
+"Input type for the setBranchNotGrantedMedalsProperty mutation."
+input SetBranchNotGrantedMedalsPropertyInput {
+  "Branch name"
+  branch: String!
+  "Shows, in the branch builds view, a medal for each auto-promoted level a build does not have yet."
+  enabled: Boolean!
   "Project name"
   project: String!
 }
@@ -13002,6 +14119,22 @@ input SetProjectMetaInfoPropertyInput {
   project: String!
 }
 
+"Input type for the setProjectNotGrantedMedalsPropertyById mutation."
+input SetProjectNotGrantedMedalsPropertyByIdInput {
+  "Shows, in the branch builds view, a medal for each auto-promoted level a build does not have yet."
+  enabled: Boolean!
+  "ID of the project"
+  id: Int!
+}
+
+"Input type for the setProjectNotGrantedMedalsProperty mutation."
+input SetProjectNotGrantedMedalsPropertyInput {
+  "Shows, in the branch builds view, a medal for each auto-promoted level a build does not have yet."
+  enabled: Boolean!
+  "Project name"
+  project: String!
+}
+
 "Input type for the setProjectPropertyById mutation."
 input SetProjectPropertyByIdInput {
   "ID of the project"
@@ -13508,6 +14641,42 @@ input SetValidationStampPropertyInput {
   value: JSON
 }
 
+"Input type for the setValidationStampValidationSchedulePropertyById mutation."
+input SetValidationStampValidationSchedulePropertyByIdInput {
+  "Cron expression of the expected runs: 5 fields, 6 fields (seconds first) or a macro such as @daily"
+  cron: String!
+  "ID of the validation stamp"
+  id: Int!
+  "Which build each scheduled run validates: SAME_BUILD (the build under test, by default) or LATEST_BUILD (the latest build of the branch)"
+  runsOn: String
+  "Time zone in which the cron is evaluated, such as Europe/Brussels. UTC by default."
+  timeZone: String
+  "Optional command to start a run by hand - for LATEST_BUILD"
+  triggerText: String
+  "Optional link to the CI job running the validation, to start a run by hand - for LATEST_BUILD"
+  triggerUrl: String
+}
+
+"Input type for the setValidationStampValidationScheduleProperty mutation."
+input SetValidationStampValidationSchedulePropertyInput {
+  "Branch name"
+  branch: String!
+  "Cron expression of the expected runs: 5 fields, 6 fields (seconds first) or a macro such as @daily"
+  cron: String!
+  "Project name"
+  project: String!
+  "Which build each scheduled run validates: SAME_BUILD (the build under test, by default) or LATEST_BUILD (the latest build of the branch)"
+  runsOn: String
+  "Time zone in which the cron is evaluated, such as Europe/Brussels. UTC by default."
+  timeZone: String
+  "Optional command to start a run by hand - for LATEST_BUILD"
+  triggerText: String
+  "Optional link to the CI job running the validation, to start a run by hand - for LATEST_BUILD"
+  triggerUrl: String
+  "Validation name"
+  validation: String!
+}
+
 "Input type for the setupCHMLValidationStamp mutation."
 input SetupCHMLValidationStampInput {
   "Name of the branch"
@@ -13631,6 +14800,11 @@ input ShareBuildFilterInput {
 }
 
 input ShareDashboardInput {
+  """
+  Shares the private widget definitions the dashboard uses in the same step. Without it,
+  sharing a dashboard which uses private definitions is refused.
+  """
+  shareWidgetDefinitions: Boolean! = false
   "UUID of the dashboard to share"
   uuid: String!
 }
@@ -13643,6 +14817,11 @@ input ShareSCMFileChangeFilterInput {
   patterns: [String!]!
   "ID of the project"
   projectId: Int!
+}
+
+input ShareWidgetDefinitionInput {
+  "ID of the widget definition to share"
+  id: String!
 }
 
 input SlotPipelineDataInputValue {
@@ -13704,6 +14883,15 @@ input StandardBuildFilter {
   withValidationStampStatus: String
 }
 
+input StartAIAssistantSessionInput {
+  "ID of the assistant"
+  assistant: String!
+  "What the session is about, if anything"
+  context: AIAssistantSessionContextInput
+  "Model to use, one of the models of the assistant availability - the default model when absent"
+  model: String
+}
+
 "Input type for the startSlotPipelineDeployment mutation."
 input StartSlotPipelineDeploymentInput {
   "Date/time of the action, to backdate it. Defaults to now. Not in the future, not before the creation of the build, not before the previous change of the pipeline."
@@ -13726,6 +14914,34 @@ input StartSlotPipelineInput {
   skipWorkflows: Boolean
   "slotId field"
   slotId: String!
+}
+
+"Input type for the startValidationRunById mutation."
+input StartValidationRunByIdInput {
+  "Build ID"
+  buildId: Int!
+  "When the validation started - now by default"
+  dateTime: LocalDateTime
+  "Link to the pipeline run"
+  url: String
+  "Validation stamp name"
+  validationStamp: String!
+}
+
+"Input type for the startValidationRun mutation."
+input StartValidationRunInput {
+  "Branch name"
+  branch: String!
+  "Build name"
+  build: String!
+  "When the validation started - now by default"
+  dateTime: LocalDateTime
+  "Project name"
+  project: String!
+  "Link to the pipeline run"
+  url: String
+  "Validation stamp name"
+  validationStamp: String!
 }
 
 "Input type for the stopWorkflow mutation."
@@ -14389,6 +15605,42 @@ input WebhookExchangeFilter {
   responseKeyword: String
   "Name of the webhook (regular expression)"
   webhook: String
+}
+
+"Content of a widget definition to check, as it would be saved"
+input WidgetDefinitionValidationInput {
+  description: String! = ""
+  name: String!
+  "GraphQL query"
+  query: String! = ""
+  variables: [WidgetDefinitionVariableInput!]! = []
+  "How the result of the query is displayed"
+  view: JSON
+}
+
+input WidgetDefinitionVariableInput {
+  "For a choice, the values to choose from"
+  choices: [String!]
+  "Default value"
+  default: JSON
+  "Display name"
+  label: String!
+  "Name of the variable. For any type but an entity, also the variable of the GraphQL query which receives the value."
+  name: String!
+  "If a value is required"
+  required: Boolean! = false
+  "For an entity, the variables of the GraphQL query which receive each part of the value"
+  targets: WidgetDefinitionVariableTargetsInput
+  type: WidgetDefinitionVariableType!
+}
+
+input WidgetDefinitionVariableTargetsInput {
+  "Variable receiving the name of the branch"
+  branch: String
+  "Variable receiving the name of the promotion level or of the validation stamp"
+  name: String
+  "Variable receiving the name of the project"
+  project: String
 }
 
 input WidgetInstanceInput {
