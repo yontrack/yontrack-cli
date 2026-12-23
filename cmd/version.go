@@ -24,6 +24,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/spf13/cobra"
 
@@ -50,56 +51,80 @@ To display only the Yontrack version, run:
 
 	yontrack version --ontrack
 `,
+	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return version()
+		return version(cmd.OutOrStdout())
 	},
 }
 
-func version() error {
-	both := (versionCli && versionOntrack) || (!versionCli && !versionOntrack)
-	var ontrackVersion string
-	var ontrackURL string
-	if both || versionOntrack {
-		cfg, err := config.GetSelectedConfiguration()
+// version prints the versions asked by the flags to out. Only --ontrack
+// needs a configuration and a reachable Yontrack: by default, the CLI
+// version is always printed, followed by why the Yontrack one is not.
+func version(out io.Writer) error {
+	both := versionCli == versionOntrack
+	if versionCli && !both {
+		_, _ = fmt.Fprintln(out, config.Version)
+		return nil
+	}
+	if !both {
+		_, ontrackVersion, err := remoteVersion()
 		if err != nil {
 			return err
 		}
-		ontrackURL = cfg.URL
-
-		var data struct {
-			Info struct {
-				Version struct {
-					Display string
-				}
-			}
-		}
-
-		if err := client.GraphQLCall(cfg, `
-			{
-				info {
-					version {
-						display
-					}
-				}
-			}
-		`, map[string]interface{}{}, &data); err != nil {
-			return err
-		}
-
-		ontrackVersion = data.Info.Version.Display
+		_, _ = fmt.Fprintln(out, ontrackVersion)
+		return nil
 	}
-	if both {
-		fmt.Printf("CLI Version %s\n", config.Version)
-		fmt.Printf("Yontrack URL %s\n", ontrackURL)
-		fmt.Printf("Yontrack Version %s\n", ontrackVersion)
-	} else if versionCli {
-		fmt.Println(config.Version)
-	} else if versionOntrack {
-		fmt.Println(ontrackVersion)
+	_, _ = fmt.Fprintf(out, "CLI Version %s\n", config.Version)
+	root, err := config.ReadRootConfiguration()
+	if err == nil && root.Selected == "" {
+		_, _ = fmt.Fprintln(out, "Yontrack: no configuration")
+		return nil
+	}
+	ontrackURL, ontrackVersion, err := remoteVersion()
+	if ontrackURL != "" {
+		_, _ = fmt.Fprintf(out, "Yontrack URL %s\n", ontrackURL)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(out, "Yontrack: %s\n", err)
 	} else {
-		return errors.New("No version was asked")
+		_, _ = fmt.Fprintf(out, "Yontrack Version %s\n", ontrackVersion)
 	}
 	return nil
+}
+
+// remoteVersion returns the URL of the selected configuration and the
+// version of the Yontrack it points at. The URL is returned as soon as the
+// configuration is known, even when the call fails.
+func remoteVersion() (url string, ontrackVersion string, err error) {
+	cfg, err := config.GetSelectedConfiguration()
+	if err != nil {
+		return "", "", err
+	}
+	if cfg.Disabled {
+		return cfg.URL, "", errors.New("configuration disabled")
+	}
+
+	var data struct {
+		Info struct {
+			Version struct {
+				Display string
+			}
+		}
+	}
+
+	if err := client.GraphQLCall(cfg, `
+		{
+			info {
+				version {
+					display
+				}
+			}
+		}
+	`, map[string]interface{}{}, &data); err != nil {
+		return cfg.URL, "", err
+	}
+
+	return cfg.URL, data.Info.Version.Display, nil
 }
 
 func init() {
