@@ -725,6 +725,36 @@ yontrack validate --project <project> --branch <branch> --build <build> --valida
 
 > `sarif` and `trivy` rely on a licensed feature of Yontrack; `findings` does not.
 
+## Reporting a validation as started
+
+A validation run only exists once the validation reports its result. Until then, the branch builds view of
+Yontrack can only guess that a validation is _waiting_. Reporting it as started when it begins makes it
+show as _running_, and its stuck limit is counted from its start rather than from the creation of the build:
+
+```bash
+yontrack validate start --project <project> --branch <branch> --build <build> --validation <validation>
+# ... the validation runs ...
+yontrack validate --project <project> --branch <branch> --build <build> --validation <validation> --status PASSED
+```
+
+> This command requires Yontrack 6.1. Against an older Yontrack, it fails with Yontrack's own error.
+
+* the build is given by its project, branch and name - which, as for `validate`, default to
+  `YONTRACK_PROJECT_NAME`, `YONTRACK_BRANCH_NAME` and `YONTRACK_BUILD_NAME` - or by its ID, with `--build-id`;
+* `--url` - optional - is the link to the pipeline run, shown by Yontrack next to the running validation. It
+  defaults to the pipeline URL of the detected CI engine, the same as the `--source-uri` of a validation run
+  (see [Run info defaults in CI](#run-info-defaults-in-ci));
+* one validation stamp is started per call. A new start of the same validation on the same build - a retry,
+  a re-run of a failed job - replaces the previous one;
+* the validation stamp is found, or created, and the command needs the same rights, as for a validation run.
+
+There is no cancel signal: when its pipeline is cancelled, report the validation as `INTERRUPTED`, or Yontrack
+keeps it running until it is stuck, or until a newer build has a run of it:
+
+```bash
+yontrack validate --project <project> --branch <branch> --build <build> --validation <validation> --status INTERRUPTED
+```
+
 ## Run info
 
 The `validate` commands accept additional flags to set the run info on a validation (source & trigger, duration):
