@@ -759,7 +759,7 @@ yontrack validate --project <project> --branch <branch> --build <build> --valida
 
 The `validate` commands accept additional flags to set the run info on a validation (source & trigger, duration):
 
-* `--run-time` - duration of the validation in seconds
+* `--run-time` - duration of the validation in seconds. Omit it when unknown. An explicit zero reports a measured duration of zero seconds.
 * `--source-type` - type of source for the validation, for example, the CI name like `jenkins`
 * `--source-uri` - the URI to the source of the validation, for example, the URL to a Jenkins job
 * `--trigger-type` - how the validation was triggered (for example: `scm`)

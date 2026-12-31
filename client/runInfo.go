@@ -6,5 +6,5 @@ type RunInfo struct {
 	SourceURI   string `json:"sourceUri"`
 	TriggerType string `json:"triggerType"`
 	TriggerData string `json:"triggerData"`
-	RunTime     int    `json:"runTime"`
+	RunTime     *int   `json:"runTime,omitempty"`
 }

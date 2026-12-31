@@ -48,8 +48,10 @@ func GetRunInfo(cmd *cobra.Command) (*client.RunInfo, error) {
 		SourceURI:   sourceURI,
 		TriggerType: triggerType,
 		TriggerData: triggerData,
-		RunTime:     runTime,
 	}, utils.GetRunInfoDefaults())
+	if cmd.Flags().Changed("run-time") {
+		info.RunTime = &runTime
+	}
 
 	if isRunInfoEmpty(info) {
 		return nil, nil
@@ -81,5 +83,5 @@ func isRunInfoEmpty(info client.RunInfo) bool {
 		info.SourceURI == "" &&
 		info.TriggerType == "" &&
 		info.TriggerData == "" &&
-		info.RunTime == 0
+		info.RunTime == nil
 }

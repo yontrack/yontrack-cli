@@ -1,11 +1,14 @@
 package cmd
 
 import (
+	"encoding/json"
 	"testing"
 	"yontrack/client"
 	"yontrack/utils"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 var bitbucketDefaults = utils.RunInfoDefaults{
@@ -42,19 +45,20 @@ func TestApplyRunInfoDefaultsWithoutFlags(t *testing.T) {
 
 // Explicit flags always win over the CI defaults.
 func TestApplyRunInfoDefaultsWithExplicitFlags(t *testing.T) {
+	runTime := 80
 	info := applyRunInfoDefaults(client.RunInfo{
 		SourceType:  "jenkins",
 		SourceURI:   "https://jenkins/job/my-job/1",
 		TriggerType: "scm",
 		TriggerData: "0123456789abcdef",
-		RunTime:     80,
+		RunTime:     &runTime,
 	}, bitbucketDefaults)
 
 	assert.Equal(t, "jenkins", info.SourceType)
 	assert.Equal(t, "https://jenkins/job/my-job/1", info.SourceURI)
 	assert.Equal(t, "scm", info.TriggerType)
 	assert.Equal(t, "0123456789abcdef", info.TriggerData)
-	assert.Equal(t, 80, info.RunTime)
+	assert.Equal(t, &runTime, info.RunTime)
 }
 
 // Defaulting is per field: only the fields which were not given are filled in.
@@ -82,52 +86,82 @@ func TestApplyRunInfoDefaultsWithoutFlagsInGitLabCI(t *testing.T) {
 
 // Explicit flags win over the GitLab CI defaults too.
 func TestApplyRunInfoDefaultsWithExplicitFlagsInGitLabCI(t *testing.T) {
+	runTime := 80
 	info := applyRunInfoDefaults(client.RunInfo{
 		SourceType:  "jenkins",
 		SourceURI:   "https://jenkins/job/my-job/1",
 		TriggerType: "scm",
 		TriggerData: "0123456789abcdef",
-		RunTime:     80,
+		RunTime:     &runTime,
 	}, gitlabDefaults)
 
 	assert.Equal(t, "jenkins", info.SourceType)
 	assert.Equal(t, "https://jenkins/job/my-job/1", info.SourceURI)
 	assert.Equal(t, "scm", info.TriggerType)
 	assert.Equal(t, "0123456789abcdef", info.TriggerData)
-	assert.Equal(t, 80, info.RunTime)
+	assert.Equal(t, &runTime, info.RunTime)
 }
 
 // Explicit flags win over the GitHub Actions defaults too.
 func TestApplyRunInfoDefaultsWithExplicitFlagsInGitHubActions(t *testing.T) {
+	runTime := 80
 	info := applyRunInfoDefaults(client.RunInfo{
 		SourceType:  "jenkins",
 		SourceURI:   "https://jenkins/job/my-job/1",
 		TriggerType: "scm",
 		TriggerData: "0123456789abcdef",
-		RunTime:     80,
+		RunTime:     &runTime,
 	}, githubDefaults)
 
 	assert.Equal(t, "jenkins", info.SourceType)
 	assert.Equal(t, "https://jenkins/job/my-job/1", info.SourceURI)
 	assert.Equal(t, "scm", info.TriggerType)
 	assert.Equal(t, "0123456789abcdef", info.TriggerData)
-	assert.Equal(t, 80, info.RunTime)
+	assert.Equal(t, &runTime, info.RunTime)
 }
 
 // Outside any known CI engine, nothing changes.
 func TestApplyRunInfoDefaultsOutsideCI(t *testing.T) {
-	info := applyRunInfoDefaults(client.RunInfo{RunTime: 80}, utils.RunInfoDefaults{})
+	runTime := 80
+	info := applyRunInfoDefaults(client.RunInfo{RunTime: &runTime}, utils.RunInfoDefaults{})
 
-	assert.Equal(t, client.RunInfo{RunTime: 80}, info)
+	assert.Equal(t, client.RunInfo{RunTime: &runTime}, info)
 }
 
 // The run info is only omitted when neither a flag nor a CI default provides
 // anything.
 func TestIsRunInfoEmpty(t *testing.T) {
+	runTime := 80
 	assert.True(t, isRunInfoEmpty(client.RunInfo{}))
 	assert.False(t, isRunInfoEmpty(client.RunInfo{SourceType: "bitbucket-pipeline"}))
 	assert.False(t, isRunInfoEmpty(client.RunInfo{SourceURI: "https://bitbucket.org/w/r/pipelines/results/42"}))
 	assert.False(t, isRunInfoEmpty(client.RunInfo{TriggerType: "commit"}))
 	assert.False(t, isRunInfoEmpty(client.RunInfo{TriggerData: "abcdef"}))
-	assert.False(t, isRunInfoEmpty(client.RunInfo{RunTime: 80}))
+	assert.False(t, isRunInfoEmpty(client.RunInfo{RunTime: &runTime}))
+}
+
+func TestGetRunInfoDuration(t *testing.T) {
+	t.Setenv("BITBUCKET_BUILD_NUMBER", "")
+	t.Setenv("GITLAB_CI", "")
+	t.Setenv("GITHUB_ACTIONS", "")
+	for _, tc := range []struct {
+		args     []string
+		duration string
+	}{
+		{[]string{"--source-type", "local"}, ""},
+		{[]string{"--run-time", "0"}, "0"},
+		{[]string{"--source-type", "local", "--run-time", "80"}, "80"},
+	} {
+		cmd := &cobra.Command{}
+		InitRunInfoCommandFlags(cmd)
+		require.NoError(t, cmd.ParseFlags(tc.args))
+		info, err := GetRunInfo(cmd)
+		require.NoError(t, err)
+		require.NotNil(t, info, tc.args)
+		encoded, err := json.Marshal(info)
+		require.NoError(t, err)
+		var fields map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(encoded, &fields))
+		assert.Equal(t, tc.duration, string(fields["runTime"]), tc.args)
+	}
 }
